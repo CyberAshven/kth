@@ -346,6 +346,64 @@ TEST_CASE("a batch gets each member's response, in order, errors included", "[rp
     }
 }
 
+TEST_CASE("every method answers null params as it answers omitted params", "[rpc dispatch]") {
+    test::chain_fixture fixture("rpc_null_params");
+    REQUIRE(fixture.created());
+    REQUIRE(fixture.start());
+    network::settings settings;
+    settings.threads = 1;
+    settings.inbound_port = 0;
+    settings.outbound_connections = 0;
+    settings.hosts_file = fixture.dir() / "hosts.cache";
+    settings.banlist_file = fixture.dir() / "banlist.cache";
+    settings.peers_file = fixture.dir() / "peers.cache";
+    node::p2p_node network(settings);
+    REQUIRE(network.stopped());
+    node::mining::job_store jobs(1, 60);
+    node::rpc::method_context context{fixture.chain(), jobs, &network};
+    // A start the clock has not reached: uptime answers 0 to both requests, so
+    // the clock cannot tell them apart.
+    context.started = std::chrono::steady_clock::now() + std::chrono::hours(1);
+    node::rpc::dispatcher dispatcher;
+    node::rpc::register_builtin_methods(dispatcher);
+    auto handle = [&](std::string const& body) {
+        ::asio::io_context io;
+        auto result = ::asio::co_spawn(io, dispatcher.handle(context, body), ::asio::use_future);
+        io.run();
+        return result.get();
+    };
+
+    // Every method the server registers, those that read optional arguments
+    // themselves among them.
+    auto const& methods = dispatcher.methods();
+    for (auto const* method : {"estimatefee", "getindexinfo", "getnetworkhashps", "getrawmempool", "help"}) {
+        REQUIRE(std::ranges::binary_search(methods, std::string(method)));
+    }
+    std::string omitted_batch;
+    std::string null_batch;
+    for (auto const& method : methods) {
+        CAPTURE(method);
+        auto const omitted = R"({"method":")" + method + R"(","id":1})";
+        auto const with_null = R"({"method":")" + method + R"(","params":null,"id":1})";
+        auto const answer = handle(omitted);
+        CHECK(handle(with_null) == answer);
+        CHECK(handle(R"({"method":")" + method + R"(","params": null ,"id":1})") == answer);
+        CHECK(handle(R"({"params":null,"id":1,"method":")" + method + R"("})") == answer);
+        omitted_batch += (omitted_batch.empty() ? "[" : ",") + omitted;
+        null_batch += (null_batch.empty() ? "[" : ",") + with_null;
+    }
+    // A batch member is read by the same parser.
+    CHECK(handle(null_batch + "]") == handle(omitted_batch + "]"));
+
+    // The answers compared are not two parse errors: null is a call without
+    // arguments, which these methods answer.
+    for (auto const* method : {"getindexinfo", "getnetworkinfo", "help", "uptime"}) {
+        CAPTURE(method);
+        auto const answer = handle(std::string(R"({"method":")") + method + R"(","params":null,"id":1})");
+        CHECK(answer.find(R"("error":null)") != std::string::npos);
+    }
+}
+
 TEST_CASE("getblockheader dispatch counts confirmations from the connected tip", "[rpc dispatch]") {
     test::chain_fixture fixture("rpc_header_confirmations");
     REQUIRE(fixture.created());
