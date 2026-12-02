@@ -1745,16 +1745,10 @@ select_channel<peer_notification>& p2p_node::peer_events() {
             raw = std::move(*handed_case.value<0>());
         } else if (command == domain::message::address::command ||
                    command == domain::message::addrv2::command) {
-            // Route both addr and addrv2 to the same channel
-            // The receiver will check the command to know which parser to use
-            auto handed = co_await ::asio::experimental::make_select(
-                ::asio::experimental::send(peer->addr_responses(), std::move(raw))
-            ).async_wait(executor, {}, std::stop_token{}, ::asio::as_tuple(::asio::deferred));
-            auto& [send_ec, handed_case] = handed;
-            if (!send_ec) {
-                continue;
-            }
-            raw = std::move(*handed_case.value<0>());
+            // TEST ONLY: what finds the mailbox full is dropped, so the
+            // messages after it are read.
+            (void)peer->addr_responses().try_send(std::move(raw));
+            continue;
         } else if (command == domain::message::get_address::command) {
             // Serve `getaddr`: reply with our known good peers (addrv2 when the
             // peer negotiated BIP-155, otherwise addr). Crawlers rely on this to
@@ -1771,9 +1765,19 @@ select_channel<peer_notification>& p2p_node::peer_events() {
             for (auto const& authority : authorities) {
                 bool const own = authority == settings_.self
                     || (self && authority == infrastructure::config::authority(*self));
-                if ( ! own) {
-                    addresses.push_back(authority.to_network_address());
+                if (own) {
+                    continue;
                 }
+                // TEST ONLY: the services and time stored for the address.
+                auto address = authority.to_network_address();
+                if (auto record = peer_db_.get(authority)) {
+                    address.set_services(record->services);
+                    auto const active = record->last_active == peer_record::time_point{}
+                        ? record->last_seen : record->last_active;
+                    address.set_timestamp(uint32_t(std::chrono::duration_cast<std::chrono::seconds>(
+                        active.time_since_epoch()).count()));
+                }
+                addresses.push_back(address);
             }
             co_await send_addresses_auto(*peer, addresses);
             continue;
