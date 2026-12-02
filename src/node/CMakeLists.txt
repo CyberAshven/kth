@@ -521,6 +521,7 @@ if (ENABLE_TEST AND NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
           test/main.cpp
           test/node.cpp
           test/configured_peers.cpp
+          test/addr_reproduction.cpp
           test/p2p_node.cpp
           test/p2p_connection_close.cpp
           test/outbound_retry.cpp
