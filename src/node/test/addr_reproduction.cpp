@@ -153,26 +153,35 @@ TEST_CASE("addr reproduction child: the reply to getaddr carries the services an
     watchdog guard(60s, "getaddr reply");
     auto const dir = claimed_dir("kth_addr_getaddr");
     directory_cleanup cleanup{dir};
+    auto const stored = announced("8.8.4.4");
     std::optional<infrastructure::message::network_address> entry;
+    size_t listed = 0;
     with_inbound_peer(reproduction_settings(dir), [&](network::peer_session& peer) -> ::asio::awaitable<void> {
         if (co_await peer.send_direct(domain::message::get_address{})) co_return;
         auto const deadline = std::chrono::steady_clock::now() + 8s;
         while (auto message = co_await peer.read_message_direct(deadline)) {
             byte_reader reader(message->payload);
+            infrastructure::message::network_address::list addresses;
             if (message->heading.command() == domain::message::addrv2::command) {
                 auto parsed = domain::message::addrv2::from_data(reader, peer.negotiated_version());
-                if (parsed && ! parsed->to_network_addresses().empty()) entry = parsed->to_network_addresses().front();
-                break;
-            }
-            if (message->heading.command() == domain::message::address::command) {
+                if (parsed) addresses = parsed->to_network_addresses();
+            } else if (message->heading.command() == domain::message::address::command) {
                 auto parsed = domain::message::address::from_data(reader, peer.negotiated_version());
-                if (parsed && ! parsed->addresses().empty()) entry = parsed->addresses().front();
-                break;
+                if (parsed) addresses = parsed->addresses();
+            } else {
+                continue;
             }
+            // The reply lists this peer too (its handshake made a record), so
+            // the stored address is looked up, not taken first.
+            listed = addresses.size();
+            for (auto const& address : addresses) {
+                if (address.ip() == stored.ip()) entry = address;
+            }
+            break;
         }
     });
+    INFO("entries in the reply: " << listed);
     REQUIRE(entry);
-    CHECK(entry->ip() == announced("8.8.4.4").ip());
     // What the node stored: node_network, and a time in the last minutes.
     INFO("services " << entry->services() << ", timestamp " << entry->timestamp());
     CHECK(entry->services() == domain::message::version::service::node_network);
