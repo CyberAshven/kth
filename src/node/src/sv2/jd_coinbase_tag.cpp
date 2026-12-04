@@ -23,6 +23,10 @@ constexpr std::string_view base58_characters =
     "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 constexpr std::string_view cashaddr_characters = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 
+// The blanks dropped at the ends of a name, the set of C isspace, as the pool
+// drops them: other whitespace is a character the name rules refuse.
+constexpr std::string_view blanks = " \t\n\v\f\r";
+
 // Version, the one input's count, its null outpoint, and the one-byte length of
 // a scriptSig of at most 100 bytes.
 constexpr size_t coinbase_script_offset = 4 + 1 + 36 + 1;
@@ -38,6 +42,11 @@ bool name_character(char character) {
     auto const byte = static_cast<unsigned char>(character);
     return std::isalnum(byte) != 0 || character == ' ' || character == '.'
         || character == '_' || character == '-';
+}
+
+std::string_view trim_blanks_end(std::string_view text) {
+    auto const last = text.find_last_not_of(blanks);
+    return last == std::string_view::npos ? std::string_view{} : text.substr(0, last + 1);
 }
 
 bool address_like(std::string_view word) {
@@ -75,7 +84,10 @@ std::optional<std::string> chain_line_of(byte_span data) {
     }
     if (lines.size() < 4) return std::nullopt;
     auto const chain = lines[3];
-    if (chain.empty() || ! share_chain_name(chain, max_share_chain_line)) return std::nullopt;
+    if (chain.size() != share_chain_line_size
+        || chain.find_first_not_of(cashaddr_characters) != std::string_view::npos) {
+        return std::nullopt;
+    }
     return std::string(chain);
 }
 
@@ -93,26 +105,31 @@ bool share_chain_name(std::string_view name, size_t max_length) {
     }
 }
 
-std::string share_chain_operator(std::string_view coinbase_tag) {
-    auto const first = coinbase_tag.find_first_not_of(" \t");
-    auto name = first == std::string_view::npos ? std::string_view{} : coinbase_tag.substr(first);
+std::string_view share_chain_trim(std::string_view name) {
+    constexpr std::string_view dropped = " \t\n\v\f\r/";
+    auto const first = name.find_first_not_of(dropped);
+    if (first == std::string_view::npos) return {};
+    return name.substr(first, name.find_last_not_of(dropped) - first + 1);
+}
+
+size_t share_chain_operator_room(std::string_view node_line) {
+    auto const taken = share_chain_tag_marker.size() + 3 + node_line.size() + share_chain_line_size;
+    return taken < max_share_chain_tag ? max_share_chain_tag - taken : 0;
+}
+
+std::string share_chain_operator(std::string_view coinbase_tag, std::string_view node_line) {
+    auto const room = share_chain_operator_room(node_line);
+    auto name = share_chain_trim(coinbase_tag);
+    if (name == share_chain_tag_marker) return std::string(unknown_operator);
     // The name rules allow ASCII alone, so a byte is a character here: a cut
     // inside a longer UTF-8 character leaves bytes the rules refuse.
-    name = name.substr(0, max_share_chain_operator);
-    auto const last = name.find_last_not_of(" \t");
-    name = last == std::string_view::npos ? std::string_view{} : name.substr(0, last + 1);
-    if (name.empty() || ! share_chain_name(name, max_share_chain_operator)) {
-        return std::string(unknown_operator);
-    }
+    name = trim_blanks_end(name.substr(0, room));
+    if (name.empty() || ! share_chain_name(name, room)) return std::string(unknown_operator);
     return std::string(name);
 }
 
 std::string share_chain_node(std::string_view software, std::string_view version) {
     auto const room = max_share_chain_node;
-    auto const trim_end = [](std::string_view text) {
-        auto const last = text.find_last_not_of(' ');
-        return last == std::string_view::npos ? std::string_view{} : text.substr(0, last + 1);
-    };
     std::string line(software);
     if ( ! version.empty()) {
         if ( ! line.empty()) line += ' ';
@@ -124,14 +141,13 @@ std::string share_chain_node(std::string_view software, std::string_view version
         // whole line is cut. ASCII alone passes the name rules, so a byte is
         // a character here.
         auto const name_room = room > version.size() + 1 ? room - version.size() - 1 : 0;
-        auto const name = trim_end(software.substr(0, name_room));
+        auto const name = trim_blanks_end(software.substr(0, name_room));
         line = ! version.empty() && ! name.empty()
             ? std::format("{} {}", name, version)
-            : std::string(trim_end(std::string_view(line).substr(0, room)));
+            : std::string(trim_blanks_end(std::string_view(line).substr(0, room)));
     }
     if ( ! line.empty() && share_chain_name(line, room)) return line;
-    if ( ! software.empty() && share_chain_name(software, room)) return std::string(software);
-    return std::string(unknown_operator);
+    return std::string(unknown_node);
 }
 
 std::optional<std::string> share_chain_line(data_chunk const& coinbase_tx_prefix,
@@ -184,8 +200,9 @@ std::optional<std::string> share_chain_line(data_chunk const& coinbase_tx_prefix
 
 data_chunk share_chain_tag(std::string_view operator_line, std::string_view node_line,
     std::string_view chain_line) {
-    if ( ! share_chain_name(operator_line, max_share_chain_operator)) operator_line = {};
     if ( ! share_chain_name(node_line, max_share_chain_node)) node_line = {};
+    auto const operator_room = share_chain_operator_room(node_line);
+    if ( ! share_chain_name(operator_line, operator_room)) operator_line = {};
     data_chunk tag(share_chain_tag_marker.begin(), share_chain_tag_marker.end());
     for (auto const line : {operator_line, node_line, chain_line}) {
         tag.push_back(share_chain_tag_separator);

@@ -1810,21 +1810,30 @@ TEST_CASE("sv2 JD declares the pool's share-chain tag after the height", "[sv2 j
     // A pool that runs a share chain names it in the tag of its jobs, and
     // explorers attribute a declared block by a tag naming the same chain.
     std::string const chain_line = "q7xnyd";
+    // The node line names this build, fitted to the pool's rules; never empty.
+    auto const node_line = share_chain_node(kth::client_name, kth::version);
+    REQUIRE(node_line.starts_with(kth::client_name));
     std::string coinbase_tag = "CyberAshven";
     std::string operator_line = coinbase_tag;
     bool tagged = true;
     bool warned = false;
     char const* name = "sv2_jd_tag_operator";
     SECTION("sv2.coinbase_tag is the operator line") {}
+    SECTION("slashes at the ends of sv2.coinbase_tag are dropped without a warning") {
+        coinbase_tag = "/CyberAshven/";
+        name = "sv2_jd_tag_slashes";
+    }
     SECTION("a coinbase tag the name rules leave out gives the unknown operator") {
-        coinbase_tag = "/CyberAshven Knuth/";
+        coinbase_tag = "pool@example.com";
         operator_line = unknown_operator;
         warned = true;
         name = "sv2_jd_tag_unknown";
     }
-    SECTION("a coinbase tag too long for the operator line is cut to it") {
-        coinbase_tag = "CyberAshven Knuth node in Lisbon";
-        operator_line = "CyberAshven Knuth node i";
+    SECTION("a coinbase tag too long for the operator line is cut to what the node line leaves") {
+        coinbase_tag = "CyberAshven Knuth node in Lisbon on the chipnet test network";
+        operator_line = coinbase_tag.substr(0, share_chain_operator_room(node_line));
+        while (operator_line.ends_with(' ')) operator_line.pop_back();
+        REQUIRE(operator_line.size() >= min_share_chain_operator);
         warned = true;
         name = "sv2_jd_tag_cut";
     }
@@ -1844,15 +1853,12 @@ TEST_CASE("sv2 JD declares the pool's share-chain tag after the height", "[sv2 j
     auto const tip = chain->chain().chain_view();
     REQUIRE(tip);
 
-    // The node line names this build, fitted to the pool's rules; never empty.
-    auto const node_line = share_chain_node(kth::client_name, kth::version);
-    REQUIRE(node_line.starts_with(kth::client_name));
     auto const expected = share_chain_text(operator_line, node_line, chain_line);
     auto const declared = tagged ? data_chunk(expected.begin(), expected.end())
         : data_chunk(coinbase_tag.begin(), coinbase_tag.end());
     if (tagged) {
-        REQUIRE(declared == share_chain_tag(share_chain_operator(coinbase_tag), node_line,
-            chain_line));
+        REQUIRE(declared == share_chain_tag(share_chain_operator(coinbase_tag, node_line),
+            node_line, chain_line));
     }
     auto const round = complete_payout(fixture, miner, true, true, tip->connected_tip_height + 1,
         declared);

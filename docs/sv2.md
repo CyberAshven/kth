@@ -409,17 +409,22 @@ declaration writes the tag
     P2Poolv2 0x0F <operator line> 0x0F Knuth <version> 0x0F <chain line>
 
 as one data push right after the BIP34 height, in place of `sv2.coinbase_tag`.
-The chain line is copied from the pool's job, never computed by the node. The
-lines follow the pool's name rules: at most 24 characters on the operator line
-and 23 on the node line, only letters, digits, spaces, `.`, `_` and `-`, and no
-word of 20 or more base58, hex or CashAddr characters, which may be an address.
-A `sv2.coinbase_tag` is never refused for them: the spaces at its ends are
-dropped and a longer one is cut to 24 characters, and one that still breaks
-them is left out. An empty or left-out `sv2.coinbase_tag` gives the operator
-line `Unknown`, so the line always names someone; a cut or left-out one is
-logged as a warning. The node line is filled from the build: a longer one keeps
-the version whole and cuts the name, and one the rules leave out gives `Knuth`,
-so it is never empty either. A declaration keeps the tag it started with, so
+The chain line is copied from the pool's job, never computed by the node: six
+CashAddr characters. The lines follow the pool's name rules: only letters,
+digits, spaces, `.`, `_` and `-`, and no word of 20 or more base58, hex or
+CashAddr characters, which may be an address. The node line is filled first,
+from the build, at most 23 characters: a longer one keeps the version whole and
+cuts the name, and one the rules leave out is `Unknown`, so it is never empty.
+The operator line takes what the other lines leave of the 64 bytes the pool
+reads, at least 24 characters (36 beside `Knuth 1.7.0`), so it is the last line
+cut. A `sv2.coinbase_tag` is never refused for it: blanks (the ASCII space,
+tab and line breaks) and slashes at its ends are dropped, so `/MyPool/` is
+`MyPool`, a longer one is cut to fit, and one that still breaks the rules is
+left out. An empty or left-out `sv2.coinbase_tag`, or `P2Poolv2`, gives the
+operator line `Unknown`, so the line always names someone; a cut or left-out
+one is logged as a warning. `src/node/test/coinbase-tag-examples.tsv` gives
+the exact tag for a set of names under these rules, and the tests check the
+node against it. A declaration keeps the tag it started with, so
 a payout request and the job built from its answer carry the same bytes. A
 pool whose jobs carry no such tag gets `sv2.coinbase_tag`, as before.
 

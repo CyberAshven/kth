@@ -674,8 +674,11 @@ if (ENABLE_TEST AND NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
     target_link_libraries(kth_node_sv2_test PRIVATE Catch2::Catch2WithMain)
     # test/sv2_full_node.cpp runs a node in a child process, as
     # test/executor_lifecycle.cpp does: this is how it finds the binary.
+    # test/sv2_jd_coinbase_tag.cpp reads the shared share-chain tag examples
+    # from the source tree.
     target_compile_definitions(kth_node_sv2_test PRIVATE
-      KTH_NODE_TEST_BINARY="$<TARGET_FILE:kth_node_sv2_test>")
+      KTH_NODE_TEST_BINARY="$<TARGET_FILE:kth_node_sv2_test>"
+      KTH_NODE_SV2_TAG_EXAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/test/coinbase-tag-examples.tsv")
   endif()
 
   include(CTest)

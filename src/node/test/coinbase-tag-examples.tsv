@@ -1,0 +1,110 @@
+# The coinbase tag of a P2Pool v2 share chain: shared examples.
+#
+# Every program that writes or reads the tag tests against this file:
+# P2Pool (p2poolv2_coinbase_tag), and the Job Declaration clients that mine
+# on it. Programs in other languages keep a copy, byte for byte. The rules
+# are in docs/stratum.md, "The coinbase tag", and p2poolv2_coinbase_tag/src.
+#
+# One example a line, fields split by a tab; "#" starts a comment line.
+#
+#   tag    case  operator  subversion  node-label  chain-line  tag
+#   job    case  prefix-hex  suffix-hex  extranonce-bytes  chain-line
+#   check  case  tag  chain-line  ok|bad
+#
+# tag:   the tag written for the operator name, the BIP 14 subversion of the
+#        node and the node label, on the share chain with that chain line.
+# job:   the chain line a client reads from the coinbase of a pool job, split
+#        around its whole extranonce; <none> for a job with no share chain.
+# check: whether a declared tag names the share chain with that chain line
+#        under the name rules.
+#
+# Text fields are as written but for three escapes: \\ a backslash, \t a
+# tab, \xHH any byte (two lower-case hex digits); 0x0F is \x0f. A name
+# field is <unset> when the name is not given at all, empty when given
+# empty.
+#
+# The operator line takes what the rest leaves of 64 bytes:
+# 64 - 8 (P2Poolv2) - 3 (separators) - node line - 6 (chain line),
+# never less than 24, as the node line is at most 23.
+#
+# Dropped at the ends of a name: slashes and the blanks of C isspace, the
+# ASCII space, tab, line feed, vertical tab, form feed and carriage return.
+# Other whitespace is a character the name rules refuse.
+
+tag	no names and no node software	<unset>	<unset>	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fUnknown\x0fwtxkgc
+tag	an operator, BCHN and a label	CyberAshven	/Bitcoin Cash Node:29.2.1(EB32.0)/	node1	wtxkgc	P2Poolv2\x0fCyberAshven\x0fBCHN 29.2.1 node1\x0fwtxkgc
+tag	the old P2Pool default operator is Unknown	P2Poolv2	/Knuth:1.9.0/	<unset>	a0w7xh	P2Poolv2\x0fUnknown\x0fKnuth 1.9.0\x0fa0w7xh
+tag	the old default between slashes is Unknown	/P2Poolv2/	/Knuth:1.9.0/	<unset>	a0w7xh	P2Poolv2\x0fUnknown\x0fKnuth 1.9.0\x0fa0w7xh
+tag	an empty operator is Unknown		/bchd:0.22.4/	<unset>	qqqqqq	P2Poolv2\x0fUnknown\x0fBCHD 0.22.4\x0fqqqqqq
+tag	spaces at the ends are dropped	  My Pool  	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	llllll	P2Poolv2\x0fMy Pool\x0fBCHN 29.2.1\x0fllllll
+tag	slashes at the ends are dropped	/ViaBTC/	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fViaBTC\x0fBCHN 29.2.1\x0fwtxkgc
+tag	slashes and spaces at the ends are dropped	 / Mined by MyPool / 	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fMined by MyPool\x0fBCHN 29.2.1\x0fwtxkgc
+tag	tabs and line breaks at the ends are dropped	\tMy Pool\x0d\x0a	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fMy Pool\x0fBCHN 29.2.1\x0fwtxkgc
+tag	a no-break space at an end leaves the operator out	\xc2\xa0MyPool	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc
+tag	a slash inside leaves the operator out	MyPool/1.0	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc
+tag	an email leaves the operator out	pool@example.com	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc
+tag	an address with its prefix leaves the operator out	bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc
+tag	an address without its prefix leaves the operator out	qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc
+tag	a base58 word one short of an address is kept	1A2b3C4d5E6f7G8h9J1	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0f1A2b3C4d5E6f7G8h9J1\x0fBCHN 29.2.1\x0fwtxkgc
+tag	a letter outside ASCII leaves the operator out	Pool \xc3\xa9	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc
+tag	the separator leaves the operator out	Pool\x0fOther	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc
+tag	a tab leaves the operator out	My\tPool	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc
+tag	a long operator is cut to the 36 that BCHN leaves	The Cyber Ashven Test Pool on Chipnet Number Two	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fThe Cyber Ashven Test Pool on Chipne\x0fBCHN 29.2.1\x0fwtxkgc
+tag	a long operator is cut to the 30 that Knuth and a label leave	The Cyber Ashven Test Pool on Chipnet Number Two	/Knuth:1.9.0/	node1	a0w7xh	P2Poolv2\x0fThe Cyber Ashven Test Pool on\x0fKnuth 1.9.0 node1\x0fa0w7xh
+tag	a long operator is cut to the 40 that Unknown leaves	The Cyber Ashven Test Pool on Chipnet Number Two	<unset>	<unset>	qqqqqq	P2Poolv2\x0fThe Cyber Ashven Test Pool on Chipnet Nu\x0fUnknown\x0fqqqqqq
+tag	a long operator is cut to the 24 that the longest node line leaves	The Cyber Ashven Test Pool on Chipnet Number Two	/Bitcoin Cash Node:129.20.10(EB32.0)/	label-08	zg690z	P2Poolv2\x0fThe Cyber Ashven Test Po\x0fBCHN 129.20.10 label-08\x0fzg690z
+tag	a long operator is cut to the 46 that a one-letter label leaves	The Cyber Ashven Test Pool on Chipnet Number Two	<unset>	a	llllll	P2Poolv2\x0fThe Cyber Ashven Test Pool on Chipnet Number T\x0fa\x0fllllll
+tag	an operator that fits beside Knuth is written whole	  CyberAshven Test Pool on Chipnet  	/Knuth:1.7.0/	<unset>	a0w7xh	P2Poolv2\x0fCyberAshven Test Pool on Chipnet\x0fKnuth 1.7.0\x0fa0w7xh
+tag	a cut drops the space it leaves at the end	Twenty-Three-Characters Pool	/Bitcoin Cash Node:129.20.10(EB32.0)/	label-08	zg690z	P2Poolv2\x0fTwenty-Three-Characters\x0fBCHN 129.20.10 label-08\x0fzg690z
+tag	a character past the cut is not written	Longest-Operator-Name-24 @home	/Bitcoin Cash Node:129.20.10(EB32.0)/	label-08	zg690z	P2Poolv2\x0fLongest-Operator-Name-24\x0fBCHN 129.20.10 label-08\x0fzg690z
+tag	the same character inside the room leaves the operator out	Longest-Operator-Name-24 @home	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	zg690z	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fzg690z
+tag	a long label is cut to 8	CyberAshven	/Bitcoin Cash Node:29.2.1(EB32.0)/	node-label	wtxkgc	P2Poolv2\x0fCyberAshven\x0fBCHN 29.2.1 node-lab\x0fwtxkgc
+tag	a label with a URL is left out	CyberAshven	/Bitcoin Cash Node:29.2.1(EB32.0)/	x.io/a	wtxkgc	P2Poolv2\x0fCyberAshven\x0fBCHN 29.2.1\x0fwtxkgc
+tag	slashes at the ends of a label are dropped	CyberAshven	/Bitcoin Cash Node:29.2.1(EB32.0)/	/eu1/	wtxkgc	P2Poolv2\x0fCyberAshven\x0fBCHN 29.2.1 eu1\x0fwtxkgc
+tag	a label alone without node software	CyberAshven	<unset>	node1	a0w7xh	P2Poolv2\x0fCyberAshven\x0fnode1\x0fa0w7xh
+tag	node software the rules leave out is Unknown	CyberAshven	/Cash+Node:1.0/	<unset>	a0w7xh	P2Poolv2\x0fCyberAshven\x0fUnknown\x0fa0w7xh
+tag	node software the rules leave out leaves the label	CyberAshven	/Cash+Node:1.0/	node1	a0w7xh	P2Poolv2\x0fCyberAshven\x0fnode1\x0fa0w7xh
+tag	an empty subversion is Unknown	CyberAshven		<unset>	a0w7xh	P2Poolv2\x0fCyberAshven\x0fUnknown\x0fa0w7xh
+tag	the first user agent of the subversion	CyberAshven	/Bitcoin Cash Node:29.2.1(EB32.0)/Satoshi:0.1/	<unset>	wtxkgc	P2Poolv2\x0fCyberAshven\x0fBCHN 29.2.1\x0fwtxkgc
+tag	BCHD in upper case	CyberAshven	/BCHD:0.22.4(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fCyberAshven\x0fBCHD 0.22.4\x0fwtxkgc
+tag	other software keeps its name	CyberAshven	/Flowee:2025.10.1/	<unset>	wtxkgc	P2Poolv2\x0fCyberAshven\x0fFlowee 2025.10.1\x0fwtxkgc
+tag	software beside the longest label keeps its version and cuts its name	CyberAshven	/Flowee:2025.10.1/	label-08	wtxkgc	P2Poolv2\x0fCyberAshven\x0fFlow 2025.10.1 label-08\x0fwtxkgc
+tag	a long software name is cut before its version	CyberAshven	/A Very Long Node Software:1.0.0/	<unset>	wtxkgc	P2Poolv2\x0fCyberAshven\x0fA Very Long Node 1.0.0\x0fwtxkgc
+tag	a version that leaves the name no room is cut with the line	CyberAshven	/Node:2025.10.1-very-long-build/	label-08	wtxkgc	P2Poolv2\x0fCyberAshven\x0fNode 2025.10.1 label-08\x0fwtxkgc
+
+job	the tag of a P2Pool node, after the extranonce and the nanosecond time	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff4a0315f90401000c	08150d8bac2aeb0d182d5032506f6f6c76320f437962657241736876656e0f4243484e2032392e322e31206e6f6465310f7774786b6763ffffffff010100000000000000015100000000	12	wtxkgc
+job	a tag before the extranonce, as a declared job writes it	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff330315f904225032506f6f6c76320f4d79506f6f6c0f4b6e75746820312e392e300f613077377868	ffffffff010100000000000000015100000000	12	a0w7xh
+job	a plain pool name and no tag	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff150315f904082f4d79506f6f6c2f	ffffffff010100000000000000015100000000	8	<none>
+job	the marker in another case	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff200315f904137032706f6f6c76320f410f420f717171717171	ffffffff010100000000000000015100000000	8	<none>
+job	a tag without a chain line	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff190315f9040c5032506f6f6c76320f410f42	ffffffff010100000000000000015100000000	8	<none>
+job	a chain line of five characters	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff1f0315f904125032506f6f6c76320f410f420f7171717171	ffffffff010100000000000000015100000000	8	<none>
+job	a chain line of seven characters	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff210315f904145032506f6f6c76320f410f420f71717171717171	ffffffff010100000000000000015100000000	8	<none>
+job	a chain line with b, outside the CashAddr alphabet	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff200315f904135032506f6f6c76320f410f420f717171717162	ffffffff010100000000000000015100000000	8	<none>
+job	a chain line in upper case	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff200315f904135032506f6f6c76320f410f420f515151515151	ffffffff010100000000000000015100000000	8	<none>
+job	the first tag with a chain line counts, past a broken one	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff310315f904105032506f6f6c76320f410f420f616263135032506f6f6c76320f410f420f6c6c6c6c6c6c	ffffffff010100000000000000015100000000	8	llllll
+job	a tag with a later line after the chain line	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff260315f904195032506f6f6c76320f410f420f7a673639307a0f6c61746572	ffffffff010100000000000000015100000000	8	zg690z
+job	a tag pushed with OP_PUSHDATA1 after OP_0	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff1e0315f904004c135032506f6f6c76320f410f420f713778326b38	ffffffff010100000000000000015100000000	4	q7x2k8
+job	a tag pushed with OP_PUSHDATA2	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff1e0315f9044d13005032506f6f6c76320f410f420f713778326b38	ffffffff010100000000000000015100000000	4	q7x2k8
+job	a tag pushed with OP_PUSHDATA4	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff200315f9044e130000005032506f6f6c76320f410f420f713778326b38	ffffffff010100000000000000015100000000	4	q7x2k8
+job	a tag after the extranonce, behind a push that holds no tag	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff230315f904	026869135032506f6f6c76320f410f420f6c6c6c6c6c6cffffffff010100000000000000015100000000	8	llllll
+job	a coinbase with two inputs	02000000020000000000000000000000000000000000000000000000000000000000000000ffffffff330315f904225032506f6f6c76320f4d79506f6f6c0f4b6e75746820312e392e300f613077377868	ffffffff010100000000000000015100000000	12	<none>
+job	a scriptSig of 101 bytes	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff650315f904225032506f6f6c76320f4d79506f6f6c0f4b6e75746820312e392e300f613077377868	ffffffff010100000000000000015100000000	12	<none>
+job	an extranonce longer than the scriptSig leaves	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff330315f904225032506f6f6c76320f4d79506f6f6c0f4b6e75746820312e392e300f613077377868	ffffffff010100000000000000015100000000	90	<none>
+job	a suffix cut before the end of the scriptSig	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff200315f904	135032506f6f6c76320f	8	<none>
+job	a push past the end of the scriptSig	02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff0f0315f9044b0102	ffffffff010100000000000000015100000000	8	<none>
+
+check	a declared tag of this share chain	P2Poolv2\x0fminer\x0fKnuth 1.7.0\x0fzg690z	zg690z	ok
+check	Unknown operator and node lines	P2Poolv2\x0fUnknown\x0fUnknown\x0fzg690z	zg690z	ok
+check	empty operator and node lines, as older nodes wrote them	P2Poolv2\x0f\x0f\x0fzg690z	zg690z	ok
+check	an operator of 40 beside Unknown fills 64 bytes	P2Poolv2\x0fThe Cyber Ashven Test Pool on Chipnet Nu\x0fUnknown\x0fzg690z	zg690z	ok
+check	a tag of 65 bytes	P2Poolv2\x0fThe Cyber Ashven Test Pool on Chipnet Num\x0fUnknown\x0fzg690z	zg690z	bad
+check	a node line of 24 characters	P2Poolv2\x0fminer\x0fBCHN 129.20.10 label-089\x0fzg690z	zg690z	bad
+check	the tag of another share chain	P2Poolv2\x0fminer\x0f\x0fqqqqqq	zg690z	bad
+check	the same tag on that share chain	P2Poolv2\x0fminer\x0f\x0fqqqqqq	qqqqqq	ok
+check	a tag without a chain line	P2Poolv2\x0fminer\x0fKnuth 1.7.0	zg690z	bad
+check	an email in the operator line	P2Poolv2\x0fme@pool.io\x0f\x0fzg690z	zg690z	bad
+check	slashes in the operator line, which only a writer drops	P2Poolv2\x0f/MyPool/\x0f\x0fzg690z	zg690z	bad
+check	an address in the node line	P2Poolv2\x0f\x0fqpzry9x8gf2tvdw0s3jn54\x0fzg690z	zg690z	bad
+check	a later line after the chain line	P2Poolv2\x0fminer\x0f\x0fzg690z\x0flater	zg690z	ok
+check	a URL in a later line	P2Poolv2\x0fminer\x0f\x0fzg690z\x0fpool.io/x	zg690z	bad
+check	a push without the P2Poolv2 line	MyPool\x0fminer\x0f\x0fzg690z	zg690z	bad

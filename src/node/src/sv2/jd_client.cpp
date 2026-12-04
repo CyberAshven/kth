@@ -152,8 +152,8 @@ jd_client::jd_client(sv2_settings const& settings, ::asio::any_io_executor execu
     , jobs_(settings.jd.user_identity, settings.jd.mode == "full-template",
         mining::coinbase_tag_bytes(settings.coinbase_tag))
     , coinbase_tag_(mining::coinbase_tag_bytes(settings.coinbase_tag))
-    , tag_operator_(share_chain_operator(settings.coinbase_tag))
     , tag_node_(share_chain_node(kth::client_name, kth::version))
+    , tag_operator_(share_chain_operator(settings.coinbase_tag, tag_node_))
     , chain_(chain)
     , work_(work)
     , response_timeout_(settings.jd.response_timeout_seconds)
@@ -829,14 +829,17 @@ data_chunk jd_client::declared_tag() {
         spdlog::info("[sv2 jd] Pool names share chain {} in its coinbase tag; declared jobs carry it "
             "with the operator line \"{}\"", *chain, tag_operator_);
         // The pool reads the operator line under its name rules: a
-        // sv2.coinbase_tag too long for it is cut, and one that breaks the
-        // rules otherwise gives unknown_operator (share_chain_operator).
-        std::string_view const configured(reinterpret_cast<char const*>(coinbase_tag_.data()),
-            coinbase_tag_.size());
-        if ( ! configured.empty() && configured != tag_operator_) {
+        // sv2.coinbase_tag longer than the room the node line leaves is cut,
+        // and one that breaks the rules otherwise gives unknown_operator
+        // (share_chain_operator). Blanks and slashes at its ends are dropped
+        // without a word.
+        auto const configured = share_chain_trim(std::string_view(
+            reinterpret_cast<char const*>(coinbase_tag_.data()), coinbase_tag_.size()));
+        if ( ! configured.empty() && configured != share_chain_tag_marker
+            && configured != tag_operator_) {
             spdlog::warn("[sv2 jd] sv2.coinbase_tag does not fit a share-chain tag line (at most {} "
-                "letters, digits, spaces, '.', '_' and '-'); the operator line is \"{}\"",
-                max_share_chain_operator, tag_operator_);
+                "letters, digits, spaces, '.', '_' and '-' beside the node line); the operator "
+                "line is \"{}\"", share_chain_operator_room(tag_node_), tag_operator_);
         }
     }
     return share_chain_tag(tag_operator_, tag_node_, *chain);

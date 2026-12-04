@@ -160,8 +160,8 @@ private:
     jd_session declaration_session_;
     jd_declaration jobs_;
     data_chunk const coinbase_tag_;
-    std::string const tag_operator_;
     std::string const tag_node_;
+    std::string const tag_operator_;
     // The share chain the log last named, so each change is logged once.
     std::optional<std::string> tagged_chain_;
     blockchain::block_chain* const chain_;

@@ -6,11 +6,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <kth/node/mining/work.hpp>
 #include <kth/node/sv2/jd_coinbase_tag.hpp>
@@ -79,10 +82,73 @@ std::optional<std::string> chain_of(coinbase_parts const& parts, size_t extranon
     return share_chain_line(parts.prefix, parts.suffix, extranonce);
 }
 
+// `text` split at every `separator`.
+std::vector<std::string> split(std::string_view text, char separator) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    for (;;) {
+        auto const end = text.find(separator, start);
+        parts.emplace_back(text.substr(start, end - start));
+        if (end == std::string_view::npos) return parts;
+        start = end + 1;
+    }
+}
+
+// The rows of test/coinbase-tag-examples.tsv, a copy byte for byte of the
+// examples of the share-chain tag rules that the pool tests against: one
+// example a line, fields split by a tab, "#" a comment line.
+std::vector<std::vector<std::string>> tag_examples() {
+    std::ifstream file(KTH_NODE_SV2_TAG_EXAMPLES, std::ios::binary);
+    REQUIRE(file);
+    std::string const text((std::istreambuf_iterator<char>(file)),
+        std::istreambuf_iterator<char>());
+    std::vector<std::vector<std::string>> rows;
+    for (auto line : split(text, '\n')) {
+        if (line.ends_with('\r')) line.pop_back();
+        if (line.empty() || line.starts_with('#')) continue;
+        rows.push_back(split(line, '\t'));
+    }
+    return rows;
+}
+
+uint8_t hex_byte(std::string_view digits) {
+    REQUIRE(digits.size() == 2);
+    return static_cast<uint8_t>(std::stoi(std::string(digits), nullptr, 16));
+}
+
+// A text field of the examples without its escapes: \\ a backslash, \t a
+// tab and \xHH any byte.
+std::string unescape(std::string_view field) {
+    std::string out;
+    for (size_t at = 0; at < field.size(); ++at) {
+        if (field[at] != '\\') {
+            out += field[at];
+            continue;
+        }
+        REQUIRE(at + 1 < field.size());
+        auto const kind = field[++at];
+        if (kind == '\\') out += '\\';
+        else if (kind == 't') out += '\t';
+        else {
+            REQUIRE(kind == 'x');
+            out += static_cast<char>(hex_byte(field.substr(at + 1, 2)));
+            at += 2;
+        }
+    }
+    return out;
+}
+
+data_chunk from_hex(std::string_view hex) {
+    REQUIRE(hex.size() % 2 == 0);
+    data_chunk out;
+    for (size_t at = 0; at < hex.size(); at += 2) out.push_back(hex_byte(hex.substr(at, 2)));
+    return out;
+}
+
 } // namespace
 
 TEST_CASE("sv2 JD reads the share chain from the tag of a pool job", "[sv2 jd]") {
-    STATIC_REQUIRE(max_share_chain_line == 6);
+    STATIC_REQUIRE(share_chain_line_size == 6);
     auto const pool_tag = tag({"pool", "p2pool 0.1", "q7xnyd"});
     // P2Pool writes its tag after the extranonce, in the suffix.
     REQUIRE(chain_of(p2pool(push(pool_tag))) == "q7xnyd");
@@ -124,6 +190,11 @@ TEST_CASE("sv2 JD names no share chain for a job without a valid tag", "[sv2 jd]
     REQUIRE_FALSE(chain_of(p2pool(push(tag({"pool", "node", ""})))));
     REQUIRE_FALSE(chain_of(p2pool(push(tag({"pool", "node", "q7x@yd"})))));
     REQUIRE_FALSE(chain_of(p2pool(push(tag({"pool", "node", "q7xnydq"})))));
+    // A chain line is six CashAddr characters, in lower case: no other name.
+    REQUIRE_FALSE(chain_of(p2pool(push(tag({"pool", "node", "q7xny"})))));
+    REQUIRE_FALSE(chain_of(p2pool(push(tag({"pool", "node", "Q7XNYD"})))));
+    REQUIRE_FALSE(chain_of(p2pool(push(tag({"pool", "node", "q7xnyb"})))));
+    REQUIRE_FALSE(chain_of(p2pool(push(tag({"pool", "node", "q7x-yd"})))));
 }
 
 TEST_CASE("sv2 JD reads no share chain from a malformed pool coinbase", "[sv2 jd]") {
@@ -162,62 +233,88 @@ TEST_CASE("sv2 JD reads no share chain from a malformed pool coinbase", "[sv2 jd
 }
 
 TEST_CASE("sv2 JD share-chain lines follow the pool's name rules", "[sv2 jd]") {
-    REQUIRE(share_chain_name("", max_share_chain_operator));
-    REQUIRE(share_chain_name("CyberAshven", max_share_chain_operator));
-    REQUIRE(share_chain_name("Cyber Ashven-1.0_x", max_share_chain_operator));
-    REQUIRE(share_chain_name(std::string(24, '-'), max_share_chain_operator));
-    REQUIRE_FALSE(share_chain_name(std::string(25, '-'), max_share_chain_operator));
+    auto const room = min_share_chain_operator;
+    REQUIRE(share_chain_name("", room));
+    REQUIRE(share_chain_name("CyberAshven", room));
+    REQUIRE(share_chain_name("Cyber Ashven-1.0_x", room));
+    REQUIRE(share_chain_name(std::string(24, '-'), room));
+    REQUIRE_FALSE(share_chain_name(std::string(25, '-'), room));
     REQUIRE_FALSE(share_chain_name(std::string(24, '-'), max_share_chain_node));
-    for (std::string_view const text : {"a@b", "a:b", "a/b", "a,b", "a\tb", "caf\xc3\xa9"}) {
+    for (std::string_view const text : {"a@b", "a:b", "a/b", "a,b", "a\tb", "caf\xc3\xa9",
+             "a\xc2\xa0" "b"}) {
         CAPTURE(text);
-        REQUIRE_FALSE(share_chain_name(text, max_share_chain_operator));
+        REQUIRE_FALSE(share_chain_name(text, room));
     }
-    REQUIRE_FALSE(share_chain_name(std::string_view("a\x0f" "b"), max_share_chain_operator));
+    REQUIRE_FALSE(share_chain_name(std::string_view("a\x0f" "b"), room));
     // A word of 20 or more base58, hex or CashAddr characters may be an
     // address; one character less, or one character outside them, is a name.
-    REQUIRE_FALSE(share_chain_name("1BoatSLRHtKNngkdXEeo", max_share_chain_operator));
-    REQUIRE(share_chain_name("1BoatSLRHtKNngkdXEe", max_share_chain_operator));
-    REQUIRE_FALSE(share_chain_name("pay 1BoatSLRHtKNngkdXEeo", max_share_chain_operator));
-    REQUIRE_FALSE(share_chain_name("DEADBEEF0123456789ab", max_share_chain_operator));
-    REQUIRE_FALSE(share_chain_name("qqs3e0lnydqqs3e0lnyd", max_share_chain_operator));
-    REQUIRE_FALSE(share_chain_name("QQS3E0LNYDQQS3E0LNYD", max_share_chain_operator));
-    REQUIRE(share_chain_name("CyberAshven_Knuth_node", max_share_chain_operator));
-    REQUIRE(share_chain_name("qqs3e0lnydqqs3e0lny", max_share_chain_operator));
+    REQUIRE_FALSE(share_chain_name("1BoatSLRHtKNngkdXEeo", room));
+    REQUIRE(share_chain_name("1BoatSLRHtKNngkdXEe", room));
+    REQUIRE_FALSE(share_chain_name("pay 1BoatSLRHtKNngkdXEeo", room));
+    REQUIRE_FALSE(share_chain_name("DEADBEEF0123456789ab", room));
+    REQUIRE_FALSE(share_chain_name("qqs3e0lnydqqs3e0lnyd", room));
+    REQUIRE_FALSE(share_chain_name("QQS3E0LNYDQQS3E0LNYD", room));
+    REQUIRE(share_chain_name("CyberAshven_Knuth_node", room));
+    REQUIRE(share_chain_name("qqs3e0lnydqqs3e0lny", room));
 }
 
 TEST_CASE("sv2 JD fits sv2.coinbase_tag to the operator line and never refuses it", "[sv2 jd]") {
-    SECTION("a name that fits is the operator line, without the spaces at its ends") {
-        REQUIRE(share_chain_operator("CyberAshven") == "CyberAshven");
-        REQUIRE(share_chain_operator("  CyberAshven \t") == "CyberAshven");
-        REQUIRE(share_chain_operator(std::string(24, '-')) == std::string(24, '-'));
+    std::string_view const knuth = "Knuth 1.7.0";
+    std::string_view const longest_node = "Knuth 0.81.0 node_23chr";
+    REQUIRE(longest_node.size() == max_share_chain_node);
+    SECTION("the operator line takes what the node line leaves, at least 24 characters") {
+        REQUIRE(share_chain_operator_room(knuth) == 36);
+        REQUIRE(share_chain_operator_room(unknown_node) == 40);
+        REQUIRE(share_chain_operator_room(longest_node) == min_share_chain_operator);
+        REQUIRE(share_chain_operator_room("") == 47);
     }
-    SECTION("a longer name is cut to 24 characters, without the space the cut leaves") {
-        REQUIRE(share_chain_operator("This Pool Name Is Too Long") == "This Pool Name Is Too Lo");
-        REQUIRE(share_chain_operator("Twenty-Three-Characters Pool") == "Twenty-Three-Characters");
+    SECTION("a name that fits is the operator line, without the blanks and slashes at its ends") {
+        REQUIRE(share_chain_operator("CyberAshven", knuth) == "CyberAshven");
+        REQUIRE(share_chain_operator("  CyberAshven \t\r\n", knuth) == "CyberAshven");
+        REQUIRE(share_chain_operator("/CyberAshven Knuth/", knuth) == "CyberAshven Knuth");
+        REQUIRE(share_chain_operator(" / Mined by MyPool / ", knuth) == "Mined by MyPool");
+        REQUIRE(share_chain_operator(std::string(36, '-'), knuth) == std::string(36, '-'));
+    }
+    SECTION("a longer name is cut to what the node line leaves, without the blank the cut leaves") {
+        REQUIRE(share_chain_operator("The Cyber Ashven Test Pool on Chipnet Number Two", knuth)
+            == "The Cyber Ashven Test Pool on Chipne");
+        REQUIRE(share_chain_operator(std::string(37, '-'), knuth) == std::string(36, '-'));
+        REQUIRE(share_chain_operator("This Pool Name Is Too Long", longest_node)
+            == "This Pool Name Is Too Lo");
+        REQUIRE(share_chain_operator("Twenty-Three-Characters Pool", longest_node)
+            == "Twenty-Three-Characters");
         // A character the rules refuse past the cut goes with the cut.
-        REQUIRE(share_chain_operator("Longest-Operator-Name-24 @home")
+        REQUIRE(share_chain_operator("Longest-Operator-Name-24 @home", longest_node)
             == "Longest-Operator-Name-24");
     }
-    SECTION("an empty name, or one the name rules leave out, is the unknown operator") {
-        REQUIRE(share_chain_operator("") == unknown_operator);
-        REQUIRE(share_chain_operator("   ") == unknown_operator);
-        REQUIRE(share_chain_operator("/CyberAshven Knuth/") == unknown_operator);
-        REQUIRE(share_chain_operator("pool@example.com") == unknown_operator);
-        REQUIRE(share_chain_operator("caf\xc3\xa9") == unknown_operator);
+    SECTION("an empty name, P2Poolv2, or one the name rules leave out, is the unknown operator") {
+        REQUIRE(share_chain_operator("", knuth) == unknown_operator);
+        REQUIRE(share_chain_operator("  /  ", knuth) == unknown_operator);
+        REQUIRE(share_chain_operator("P2Poolv2", knuth) == unknown_operator);
+        REQUIRE(share_chain_operator("/P2Poolv2/", knuth) == unknown_operator);
+        REQUIRE(share_chain_operator("MyPool/1.0", knuth) == unknown_operator);
+        REQUIRE(share_chain_operator("pool@example.com", knuth) == unknown_operator);
+        REQUIRE(share_chain_operator("caf\xc3\xa9", knuth) == unknown_operator);
+        // A no-break space is no blank: a character the rules refuse.
+        REQUIRE(share_chain_operator("\xc2\xa0MyPool", knuth) == unknown_operator);
         // The cut leaves 24 CashAddr characters: an address pasted without
         // its prefix.
-        REQUIRE(share_chain_operator("qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a")
+        REQUIRE(share_chain_operator("qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a", longest_node)
             == unknown_operator);
         // A cut inside a two-byte character leaves a byte the rules refuse.
-        REQUIRE(share_chain_operator(std::string(23, 'a') + "\xc3\xa9") == unknown_operator);
+        REQUIRE(share_chain_operator(std::string(23, 'a') + "\xc3\xa9", longest_node)
+            == unknown_operator);
     }
-    SECTION("the operator line always passes the name rules") {
-        for (std::string_view const text : {"", "CyberAshven", "This Pool Name Is Too Long",
-                 "/CyberAshven Knuth/", "pool@example.com"}) {
-            CAPTURE(text);
-            auto const line = share_chain_operator(text);
-            REQUIRE_FALSE(line.empty());
-            REQUIRE(share_chain_name(line, max_share_chain_operator));
+    SECTION("the operator line always passes the name rules beside the node line") {
+        for (std::string_view const node_line : {knuth, longest_node}) {
+            for (std::string_view const text : {"", "CyberAshven", "This Pool Name Is Too Long",
+                     "/CyberAshven Knuth/", "pool@example.com",
+                     "The Cyber Ashven Test Pool on Chipnet Number Two"}) {
+                CAPTURE(node_line, text);
+                auto const line = share_chain_operator(text, node_line);
+                REQUIRE_FALSE(line.empty());
+                REQUIRE(share_chain_name(line, share_chain_operator_room(node_line)));
+            }
         }
     }
 }
@@ -234,10 +331,10 @@ TEST_CASE("sv2 JD fills the node line from the node software and never leaves it
     SECTION("a version that leaves the name no room is cut with the line") {
         REQUIRE(share_chain_node("Knuth", "1.7.0-nightly.2026-12-04") == "Knuth 1.7.0-nightly.202");
     }
-    SECTION("a line the name rules leave out gives the software, then the unknown name") {
-        REQUIRE(share_chain_node("Knuth", "0.0.0-dev+abc") == "Knuth");
-        REQUIRE(share_chain_node("Kn/uth", "1+2") == unknown_operator);
-        REQUIRE(share_chain_node("", "") == unknown_operator);
+    SECTION("a line the name rules leave out is the unknown node") {
+        REQUIRE(share_chain_node("Knuth", "0.0.0-dev+abc") == unknown_node);
+        REQUIRE(share_chain_node("Kn/uth", "1.7.0") == unknown_node);
+        REQUIRE(share_chain_node("", "") == unknown_node);
     }
     SECTION("the node line always passes the name rules") {
         using software_version = std::pair<std::string_view, std::string_view>;
@@ -266,11 +363,68 @@ TEST_CASE("sv2 JD writes the share-chain tag the pool checks", "[sv2 jd]") {
     // The longest lines fill the pool's 64 bytes, and the tag reads back.
     std::string_view const longest_operator = "Long_Operator_Name_24chr";
     std::string_view const longest_node = "Knuth 0.81.0 node_23chr";
-    REQUIRE(longest_operator.size() == max_share_chain_operator);
+    REQUIRE(longest_operator.size() == min_share_chain_operator);
     REQUIRE(longest_node.size() == max_share_chain_node);
     auto const longest = share_chain_tag(longest_operator, longest_node, "q7xnyd");
     REQUIRE(longest.size() == max_share_chain_tag);
     REQUIRE(longest == tag({longest_operator, longest_node, "q7xnyd"}));
     REQUIRE(chain_of(p2pool(push(longest))) == "q7xnyd");
     REQUIRE(longest.size() <= node::mining::max_coinbase_tag_push_size);
+
+    // A shorter node line leaves the operator line the rest of the 64 bytes;
+    // one character more is no operator line beside it.
+    std::string const operator_36(36, '-');
+    auto const beside_knuth = share_chain_tag(operator_36, "Knuth 1.7.0", "q7xnyd");
+    REQUIRE(beside_knuth.size() == max_share_chain_tag);
+    REQUIRE(beside_knuth == tag({operator_36, "Knuth 1.7.0", "q7xnyd"}));
+    REQUIRE(share_chain_tag(operator_36 + "-", "Knuth 1.7.0", "q7xnyd")
+        == tag({"", "Knuth 1.7.0", "q7xnyd"}));
+}
+
+TEST_CASE("sv2 JD writes the tag of every shared example", "[sv2 jd]") {
+    // tag  case  operator  subversion  node-label  chain-line  tag
+    // The node line is the one the example writes: a pool fills it from the
+    // subversion of its node and a label, this node from its own build. The
+    // operator line beside it, and the tag, are the ones the example gives.
+    size_t checked = 0;
+    for (auto const& row : tag_examples()) {
+        if (row.front() != "tag") continue;
+        REQUIRE(row.size() == 7);
+        CAPTURE(row[1]);
+        auto const expected = unescape(row[6]);
+        auto const lines = split(expected, static_cast<char>(share_chain_tag_separator));
+        REQUIRE(lines.size() == 4);
+        auto const configured = row[2] == "<unset>" ? std::string{} : unescape(row[2]);
+        auto const operator_line = share_chain_operator(configured, lines[2]);
+        REQUIRE(operator_line == lines[1]);
+        REQUIRE(share_chain_tag(operator_line, lines[2], unescape(row[5])) == bytes(expected));
+        // This node fills its node line as a pool fills one from the
+        // subversion "/Knuth:<version>/".
+        std::string_view const subversion = row[3];
+        if (row[4] == "<unset>" && subversion.starts_with("/Knuth:") && subversion.ends_with('/')
+            && subversion.find('(') == std::string_view::npos) {
+            auto const version = subversion.substr(7, subversion.size() - 8);
+            REQUIRE(share_chain_node("Knuth", version) == lines[2]);
+        }
+        ++checked;
+    }
+    REQUIRE(checked >= 40);
+}
+
+TEST_CASE("sv2 JD reads the chain line of every shared job example", "[sv2 jd]") {
+    // job  case  prefix-hex  suffix-hex  extranonce-bytes  chain-line
+    // The check examples are for a pool that receives declared tags; this
+    // node only writes them.
+    size_t checked = 0;
+    for (auto const& row : tag_examples()) {
+        if (row.front() != "job") continue;
+        REQUIRE(row.size() == 6);
+        CAPTURE(row[1]);
+        auto const read = share_chain_line(from_hex(row[2]), from_hex(row[3]),
+            std::stoul(row[4]));
+        if (row[5] == "<none>") REQUIRE_FALSE(read);
+        else REQUIRE(read == row[5]);
+        ++checked;
+    }
+    REQUIRE(checked >= 20);
 }
