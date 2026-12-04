@@ -202,6 +202,12 @@ inline constexpr header_walk_timing node_header_walk_timing{
 /// once rather than queued: the submitter owns the retry.
 inline constexpr size_t max_pending_local_submissions = 4;
 
+/// How many bodies of submitted blocks that landed on a side branch the
+/// coordinator keeps, for a switch that makes their branch active. Such a body
+/// may exist nowhere else, so it cannot be asked of peers as a peer's can.
+/// The oldest goes first.
+inline constexpr size_t max_kept_side_branch_bodies = 4;
+
 } // namespace kth::node::sync
 
 #endif // KTH_NODE_SYNC_ORCHESTRATOR_HPP

@@ -293,6 +293,73 @@ TEST_CASE("local admission: a block without its parent, and one on a side branch
     CHECK(run.stop());
 }
 
+// A pool that loses a race at the tip submits a block that ties it, and the
+// next block may be built on that one. No peer holds the side block's body:
+// the node was handed it and nobody else was, so only the body it kept can
+// connect the branch. Without it the node rewinds to the fork, waits for a
+// body nobody will send, and the child's submission is never answered.
+TEST_CASE("local admission: a side-branch block is connected once a block on it makes its branch the heavier",
+          "[local_admission][integration]") {
+    running_node run("side_then_child");
+
+    auto const chain = connect_chain(run, 3);
+
+    auto const side = valid_block(chain[1].hash(), 3, /*salt*/ 9);
+    auto const side_answer = run.submit(side);
+    REQUIRE(side_answer.has_value());
+    CHECK(*side_answer == error::insufficient_work);
+    CHECK(run.connected_tip() == chain.back().hash());
+
+    auto const child = valid_block(side.hash(), 4);
+    auto const child_answer = run.submit(child);
+    REQUIRE(child_answer.has_value());
+    CHECK(*child_answer == error::success);
+
+    CHECK(run.connected_tip() == child.hash());
+    CHECK(run.connected_height() == 4u);
+    CHECK(run.built_height() == 4u);
+    CHECK(run.header_tip_height() == 4);
+
+    // The side block is now on the connected chain: offered again, it is a
+    // duplicate of a valid block.
+    auto const again = run.submit(side);
+    REQUIRE(again.has_value());
+    CHECK(*again == error::duplicate_block);
+
+    CHECK(run.stop());
+}
+
+// The kept body is only for a switch: while the branch it is on stays behind,
+// the active chain goes on without it and it is never connected.
+TEST_CASE("local admission: a kept side-branch body whose branch stays behind is never connected",
+          "[local_admission][integration]") {
+    running_node run("side_stays_behind");
+
+    auto const chain = connect_chain(run, 3);
+
+    auto const side = valid_block(chain[1].hash(), 3, /*salt*/ 9);
+    auto const side_answer = run.submit(side);
+    REQUIRE(side_answer.has_value());
+    CHECK(*side_answer == error::insufficient_work);
+
+    auto const next = valid_block(chain.back().hash(), 4);
+    auto const next_answer = run.submit(next);
+    REQUIRE(next_answer.has_value());
+    CHECK(*next_answer == error::success);
+
+    CHECK(run.connected_tip() == next.hash());
+    CHECK(run.connected_height() == 4u);
+    CHECK(run.header_tip_height() == 4);
+
+    // Still a side branch, so still not connected.
+    auto const again = run.submit(side);
+    REQUIRE(again.has_value());
+    CHECK(*again == error::insufficient_work);
+    CHECK(run.connected_tip() == next.hash());
+
+    CHECK(run.stop());
+}
+
 // -----------------------------------------------------------------------------
 // Bodies the pipeline refuses
 // -----------------------------------------------------------------------------

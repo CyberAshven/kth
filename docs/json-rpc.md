@@ -430,6 +430,9 @@ The node's admission owner submits it through the existing header, body and
 contextual-validation pipeline. The call returns `null` only after connected
 publication. A block that does not connect because its branch has insufficient
 work, or whose validation verdict is not available, returns `"inconclusive"`.
+The node keeps the body of such a side-branch block (the last four), so a later
+block that makes its branch the heavier one connects it without asking peers
+for a block only this node was handed.
 Consensus failures return BCHN/BIP22 rejection reasons such as `"bad-cb-amount"`,
 `"high-hash"`, `"bad-txnmrklroot"`, and `"time-too-old"`. Where admission supplies
 only an aggregate error (for example, empty inputs or empty outputs share one

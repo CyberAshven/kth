@@ -1554,6 +1554,15 @@ static
         } pending_local;
         auto& local_pending = pending_local.items;
         uint64_t next_local_id = 1;
+        // The bodies of submitted blocks that landed on a side branch. A peer's
+        // side-branch body can be asked for again if its branch wins; a body
+        // handed in here may exist nowhere else, so it is kept until its branch
+        // wins or newer ones push it out (max_kept_side_branch_bodies).
+        struct kept_side_body {
+            hash_digest hash;
+            block_const_ptr block;
+        };
+        std::vector<kept_side_body> kept_side_bodies;
         boost::unordered_flat_set<uint32_t> held_heights;
         boost::unordered_flat_set<hash_digest> rejected_hashes;
         auto const persisted_rejections = co_await chain.rejected_blocks();
@@ -1644,6 +1653,22 @@ static
                 fast_val_input, std::move(chunk), network.stop_token(), coordinator_events));
         };
 
+        // A submitted body on a side branch, kept for the switch that may make
+        // its branch active. The oldest goes first when there is no room.
+        auto keep_side_body = [&](hash_digest const& hash, block_const_ptr const& block) {
+            if ( ! block || std::ranges::any_of(kept_side_bodies, [&](kept_side_body const& kept) {
+                    return kept.hash == hash;
+                })) {
+                return;
+            }
+            if (kept_side_bodies.size() >= max_kept_side_branch_bodies) {
+                kept_side_bodies.erase(kept_side_bodies.begin());
+            }
+            kept_side_bodies.push_back(kept_side_body{hash, block});
+            spdlog::debug("[sync_coordinator] Local block {}: on a side branch, body kept",
+                encode_hash(hash));
+        };
+
         // What the organizer made of a submitted header.
         auto settle_local_header = [&](headers_validated const& result) {
             if (result.submission == 0) {
@@ -1678,7 +1703,8 @@ static
             if (index.active_at(int32_t(pending.height)) != idx) {
                 // A side branch, valid as far as its header goes. Its body
                 // has no place in this pipeline until the branch wins, as for
-                // any peer's branch.
+                // any peer's branch; unlike a peer's, it is kept for that.
+                keep_side_body(pending.hash, pending.block);
                 resolve_local(*at, error::insufficient_work);
                 return;
             }
@@ -1700,6 +1726,41 @@ static
                 } else {
                     ++i;
                 }
+            }
+        };
+
+        // After the chain moved: a kept side-branch body whose block is now on
+        // the active chain is this node's to supply, as a submission's is, and
+        // goes the same way, with nobody waiting on the answer. Held from the
+        // moment it is handed over, so the range opened next is trimmed around
+        // it rather than asking peers for a block only this node has. Not
+        // counted against max_pending_local_submissions: that bounds what
+        // submitters may queue, and the kept bodies have their own bound. A
+        // body whose block has data already, or was refused this run, is let
+        // go; one the move did not reach stays kept.
+        auto adopt_kept_side_bodies = [&]() {
+            auto const& index = organizer.index();
+            for (size_t i = 0; i < kept_side_bodies.size();) {
+                auto const idx = index.find(kept_side_bodies[i].hash);
+                if (idx == blockchain::header_index::null_index ||
+                    index.has_block_data(idx) ||
+                    rejected_hashes.contains(kept_side_bodies[i].hash)) {
+                    kept_side_bodies.erase(kept_side_bodies.begin() + long(i));
+                    continue;
+                }
+                auto const height = uint32_t(index.get_height(idx));
+                if (index.active_at(int32_t(height)) != idx) {
+                    ++i;
+                    continue;
+                }
+                local_pending.push_back(local_admission{
+                    next_local_id++, kept_side_bodies[i].hash, height,
+                    std::move(kept_side_bodies[i].block), nullptr,
+                    local_admission::stage_t::header});
+                kept_side_bodies.erase(kept_side_bodies.begin() + long(i));
+                spdlog::debug("[sync_coordinator] Local block {} at height {}: its branch is "
+                    "active, kept body handed over", encode_hash(local_pending.back().hash), height);
+                hand_off_body(local_pending.size() - 1);
             }
         };
 
@@ -1772,6 +1833,7 @@ static
                 // being offered, and it goes the way any body does.
                 pending.height = uint32_t(index.get_height(idx));
                 if (index.active_at(int32_t(pending.height)) != idx) {
+                    keep_side_body(pending.hash, pending.block);
                     answer(pending, error::insufficient_work);
                     return;
                 }
@@ -2247,8 +2309,10 @@ static
                     // Before the re-drive below: a local block the switch put on
                     // the active chain hands its body over now, and the range is
                     // trimmed around it; one it took off the chain is answered.
+                    // So does a kept side-branch body the switch made active.
                     settle_local_header(*result);
                     settle_moved();
+                    adopt_kept_side_bodies();
 
                     auto const new_tip = switched ? chain.headers().active_tip_height() : -1;
                     if (switched && new_tip > int32_t(blocks_synced_to)) {
@@ -2610,6 +2674,7 @@ static
                     resolve_local(*at, rejected->reason, blockchain::block_validity::invalid);
                 }
                 settle_moved();
+                adopt_kept_side_bodies();
 
                 // Answered after the chain and the cursors moved: the builder
                 // re-derives its own from them when it wakes.
