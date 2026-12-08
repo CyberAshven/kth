@@ -773,11 +773,6 @@ create_tx_template(
     size_t const outputs_size = output_count * approx_output_size;
 
     // Select UTXOs for BCH only, using clean mode (never touches token UTXOs).
-    // WARNING: if category is changed from bch_id to a token, or if strategy
-    // is changed to mixed, collateral token outputs will be created but their
-    // BCH cost (token_dust_limit each) is not deducted from the change
-    // calculation, producing an invalid transaction.
-    // See: https://github.com/k-nuth/kth/issues/206
     auto const selection = send_all
         ? select_utxos_send_all(available_utxos, outputs_size, bch_id)
         : select_utxos(available_utxos, amount_to_send, outputs_size, bch_id, coin_selection_strategy::clean);
@@ -843,24 +838,6 @@ create_tx_template(
                 }
                 accumulated += change_amount;
             }
-        }
-    }
-
-    // Collateral token change outputs (tokens picked up incidentally).
-    if ( !sel.collateral_fts.empty() || !sel.collateral_nfts.empty()) {
-        auto const& change_address = change_addresses[0];
-
-        for (auto const& [category, amount] : sel.collateral_fts) {
-            token_data_t td{category, fungible{amount_t(amount)}};
-            outputs.push_back(make_token_output(token_dust_limit, change_address, std::move(td)));
-            output_addresses.push_back(change_address);
-            output_amounts.push_back(token_dust_limit);
-        }
-
-        for (auto const& token : sel.collateral_nfts) {
-            outputs.push_back(make_token_output(token_dust_limit, change_address, token));
-            output_addresses.push_back(change_address);
-            output_amounts.push_back(token_dust_limit);
         }
     }
 

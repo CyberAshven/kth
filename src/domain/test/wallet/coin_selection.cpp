@@ -1350,6 +1350,96 @@ TEST_CASE("create_tx_template send_all rejects when effective amount is sub-dust
 }
 
 // ===========================================================================
+// create_tx_template — token-carrying UTXOs are never spent
+// ===========================================================================
+
+namespace {
+
+// A wallet whose token UTXOs carry more BCH than its BCH-only UTXOs, so a
+// selection that spent them would cover more than one that does not.
+std::vector<utxo> wallet_with_tokens(uint64_t bch_only) {
+    return {
+        make_token_utxo(token_cat_a, 1000, 100000),
+        make_bch_utxo(bch_only),
+        make_nft_utxo(token_cat_b, 100000),
+        make_both_kinds_utxo(token_cat_a, 500, 100000),
+    };
+}
+
+void require_bch_only(std::vector<utxo> const& utxos, tx_template_result const& result) {
+    auto const& [tx, indices, addrs, amounts] = result;
+    REQUIRE(tx.inputs().size() == indices.size());
+    for (auto const i : indices) {
+        REQUIRE_FALSE(utxos[i].token_data().has_value());
+    }
+    for (auto const& out : tx.outputs()) {
+        REQUIRE_FALSE(out.token_data().has_value());
+    }
+}
+
+} // anonymous namespace
+
+TEST_CASE("create_tx_template never spends token utxos", "[coin_selection]") {
+    std::vector<payment_address> change_addrs = {test_address()};
+    std::vector<double> ratios = {1.0};
+    auto const utxos = wallet_with_tokens(5000);
+
+    for (auto const algo : {coin_selection_algorithm::smallest_first,
+                            coin_selection_algorithm::largest_first,
+                            coin_selection_algorithm::manual}) {
+        auto const result = create_tx_template(utxos, 2000, test_address(), change_addrs, ratios, algo);
+        REQUIRE(result.has_value());
+        require_bch_only(utxos, *result);
+        auto const& [tx, indices, addrs, amounts] = *result;
+        REQUIRE(indices == std::vector<uint32_t>{1});
+        // fee = (10 + 148 + 2*34) * 1 = 226
+        REQUIRE(amounts == std::vector<uint64_t>{2000, 5000 - 2000 - 226});
+    }
+
+    // 5000 BCH-only sats cannot pay 4775 + 226; the token UTXOs could, but
+    // are not spent.
+    auto const short_one = create_tx_template(utxos, 4775, test_address(), change_addrs, ratios,
+        coin_selection_algorithm::largest_first);
+    REQUIRE_FALSE(short_one.has_value());
+    REQUIRE(short_one.error() == error::insufficient_amount);
+}
+
+TEST_CASE("create_tx_template send_all never spends token utxos", "[coin_selection]") {
+    std::vector<payment_address> change_addrs = {test_address()};
+    std::vector<double> ratios = {1.0};
+    auto const utxos = wallet_with_tokens(5000);
+
+    auto const result = create_tx_template(utxos, 0, test_address(), change_addrs, ratios,
+        coin_selection_algorithm::send_all);
+    REQUIRE(result.has_value());
+    require_bch_only(utxos, *result);
+    auto const& [tx, indices, addrs, amounts] = *result;
+    REQUIRE(indices == std::vector<uint32_t>{1});
+    // fee = (10 + 148 + 34) * 1 = 192
+    REQUIRE(amounts == std::vector<uint64_t>{5000 - 192});
+}
+
+TEST_CASE("create_tx_template fails when only token utxos hold funds", "[coin_selection]") {
+    std::vector<payment_address> change_addrs = {test_address()};
+    std::vector<double> ratios = {1.0};
+    std::vector<utxo> const utxos = {
+        make_token_utxo(token_cat_a, 1000, 100000),
+        make_nft_utxo(token_cat_b, 100000),
+        make_both_kinds_utxo(token_cat_a, 500, 100000),
+    };
+
+    auto const send = create_tx_template(utxos, 1000, test_address(), change_addrs, ratios,
+        coin_selection_algorithm::largest_first);
+    REQUIRE_FALSE(send.has_value());
+    REQUIRE(send.error() == error::insufficient_amount);
+
+    auto const send_all = create_tx_template(utxos, 0, test_address(), change_addrs, ratios,
+        coin_selection_algorithm::send_all);
+    REQUIRE_FALSE(send_all.has_value());
+    REQUIRE(send_all.error() == error::insufficient_amount);
+}
+
+// ===========================================================================
 // create_token_tx_template / create_nft_tx_template
 // ===========================================================================
 
