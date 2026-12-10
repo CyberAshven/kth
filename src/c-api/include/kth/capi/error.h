@@ -7,6 +7,9 @@
 #ifndef KTH_CAPI_ERROR_H_
 #define KTH_CAPI_ERROR_H_
 
+#include <stdint.h>
+#include <kth/capi/visibility.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -314,6 +317,10 @@ typedef enum kth_error_code {
     // CHIP-2025-03 coinbase shape: version 1, locktime 0 and outputs >= 25 BCH.
     // Appended last so no existing code is renumbered.
     kth_ec_coinbase_shape,
+    // CHIP-2026-06 hybrid signatures. Appended last so no existing code is
+    // renumbered.
+    kth_ec_sig_compound,
+    kth_ec_sig_scheme,
     // A transaction under the minimum transaction size: 100 bytes from Euclid
     // (BCHN: Magnetic Anomaly), 65 from Descartes (BCHN: Upgrade 9). Appended
     // last so no existing code is renumbered.
@@ -323,6 +330,10 @@ typedef enum kth_error_code {
     kth_ec_out_of_memory = 10000,  // Allocation failed inside the C-API
     kth_ec_unhandled_exception = 10001,  // A C++ exception reached the C boundary
 } kth_error_code_t;
+
+/// Return a NUL-terminated description in static storage, including for unknown codes.
+KTH_EXPORT
+char const* kth_error_message(int32_t code);
 
 #ifdef __cplusplus
 } // extern "C"

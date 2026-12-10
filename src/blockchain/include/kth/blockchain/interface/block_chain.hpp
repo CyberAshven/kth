@@ -168,6 +168,8 @@ struct KB_API block_chain {
     ::asio::awaitable<block_submission_result> submit_block(domain::chain::block const& block);
 
     /// Read rejection identities before admission starts; the coordinator owns the live set.
+    /// They are the blocks rejected under the consensus rules of this chain's
+    /// settings: a block rejected under others is judged again.
     [[nodiscard]] awaitable_expected<std::vector<hash_digest>> rejected_blocks() const;
     /// Persist a contextual verdict before publishing it to submitters.
     [[nodiscard]] ::asio::awaitable<code> record_rejected_block(hash_digest hash);
@@ -1046,6 +1048,11 @@ struct KB_API block_chain {
     [[nodiscard]]
     std::filesystem::path data_dir() const;
 
+    /// How many blocks below the tip keep their block and undo data
+    /// (`db.prune_keep_blocks`): zero on a node that keeps every block.
+    [[nodiscard]]
+    uint32_t prune_keep_blocks() const;
+
     /// Access the header index (for headers-first sync).
     /// True only while the node is hydrating: from the start of block_chain::
     /// start until the header index has been materialised.
@@ -1391,6 +1398,8 @@ private:
     std::atomic<size_t> reorg_registered_{0};
     ::asio::experimental::select_channel<std::monostate> reorg_barrier_events_{1, 1};
     settings const& settings_;
+    // What a stored rejection is a verdict under: see settings::consensus_rules_digest.
+    hash_digest const rejection_rules_;
     time_t const notify_limit_seconds_;
     // initial_block_download() latches false, as BCHN latchToFalse.
     mutable std::atomic<bool> left_initial_download_{false};
