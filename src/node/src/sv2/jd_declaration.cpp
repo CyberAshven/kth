@@ -163,9 +163,10 @@ std::optional<domain::chain::output::list> payout_outputs(byte_span bytes, uint6
 
 } // namespace
 
-jd_declaration::jd_declaration(std::string identity, bool full_template)
+jd_declaration::jd_declaration(std::string identity, bool full_template, data_chunk coinbase_tag)
     : identity_(std::move(identity))
     , full_template_(full_template)
+    , coinbase_tag_(std::move(coinbase_tag))
 {}
 
 bool jd_declaration::pending() const {
@@ -393,10 +394,11 @@ jd_declaration::result jd_declaration::request_payout(data_chunk token, size_t r
     message.height = static_cast<uint32_t>(template_.height);
     message.prev_hash = template_.previous_block_hash;
     message.nbits = template_.bits;
-    // The pool writes the coinbase tag after this head. This node has no
-    // setting that names its operator, so operator_name stays empty; the node
-    // line comes from the user agent its peers and getnetworkinfo see.
+    // The pool writes the coinbase tag after this head, under its own rules:
+    // sv2.coinbase_tag is the operator name, and the node line comes from the
+    // user agent its peers and getnetworkinfo see. The head carries no tag.
     message.coinbase_script_head = script_head_;
+    message.operator_name.assign(coinbase_tag_.begin(), coinbase_tag_.end());
     message.node_subversion = get_user_agent({});
     if (message.serialized_size() > jd_message_max_payload) {
         return fail("payout request exceeds the local frame limit");
@@ -630,7 +632,7 @@ jd_declaration::result jd_declaration::process(jd_peer peer,
         auto const outputs = pool_outputs(allocation->coinbase_tx_outputs, template_.coinbase_value);
         if ( ! outputs) return fail("invalid pool coinbase outputs");
         work_ = mining::make_declared_work(template_, *outputs, request_id_,
-            channel_.extranonce_prefix, channel_.extranonce_size);
+            channel_.extranonce_prefix, channel_.extranonce_size, coinbase_tag_);
         if ( ! work_) return fail("declared coinbase or template exceeds mining limits");
         work_->upstream_channel_id = channel_.channel_id;
         work_->upstream_target = channel_.target;

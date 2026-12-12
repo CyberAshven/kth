@@ -9,8 +9,10 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <spdlog/spdlog.h>
@@ -54,6 +56,24 @@ constexpr size_t b0_64k_limit = 65535;
 // Group ids share the channel-id namespace and must not collide with one
 // (sv2-spec 5.2.3). The high bit marks a group; channel ids stay below it.
 constexpr uint32_t group_bit = 0x80000000u;
+
+std::string_view trim_spaces(std::string_view text) {
+    auto const first = text.find_first_not_of(" \t");
+    if (first == std::string_view::npos) return {};
+    auto const last = text.find_last_not_of(" \t");
+    return text.substr(first, last - first + 1);
+}
+
+// The tag the coinbases carry, a view into `text`.
+std::string_view fitted_coinbase_tag(std::string_view text) {
+    auto const tag = trim_spaces(text);
+    if (tag.size() <= max_coinbase_tag_size) return tag;
+    // A UTF-8 continuation byte (10xxxxxx) at the cut would split the
+    // character before it; that character goes too.
+    size_t end = max_coinbase_tag_size;
+    while (end > 0 && (static_cast<uint8_t>(tag[end]) & 0xc0u) == 0x80u) --end;
+    return trim_spaces(tag.substr(0, end));
+}
 
 bool bad_float(float value) {
     auto const bits = std::bit_cast<uint32_t>(value);
@@ -127,13 +147,27 @@ struct coinbase_parts {
     size_t size = 0;
 };
 
+// The tag as one data push: its length, then its bytes. Written raw, the first
+// byte of the text would be read as an opcode (a '/' pushes the next 47 bytes),
+// so a tag reader would find no push holding it. Empty writes nothing. The
+// tag is at most max_coinbase_tag_size bytes, so one byte gives its length.
+static data_chunk tag_push(data_chunk const& coinbase_tag) {
+    if (coinbase_tag.empty()) return {};
+    data_chunk out;
+    out.reserve(coinbase_tag.size() + 1);
+    out.push_back(uint8_t(coinbase_tag.size()));
+    out.insert(out.end(), coinbase_tag.begin(), coinbase_tag.end());
+    return out;
+}
+
 // BCH coinbase: version, one null input, BIP34, the channel extranonce, the
 // supplied outputs, locktime 0. There is no segwit marker and no witness
 // commitment to strip (sv2-spec 5.3.16 assumes a Bitcoin coinbase).
 std::optional<coinbase_parts> split_coinbase(size_t height, uint32_t job_id,
-    data_chunk const& extranonce_prefix, uint16_t extranonce_size,
-    domain::chain::output::list const& outputs) {
+    data_chunk const& coinbase_tag, data_chunk const& extranonce_prefix,
+    uint16_t extranonce_size, domain::chain::output::list const& outputs) {
     if (outputs.empty() || outputs.size() > max_coinbase_outputs) return std::nullopt;
+    if (coinbase_tag.size() > max_coinbase_tag_size) return std::nullopt;
     uint64_t output_bytes = 0;
     for (auto const& output : outputs) {
         output_bytes += output.serialized_size(true);
@@ -147,6 +181,10 @@ std::optional<coinbase_parts> split_coinbase(size_t height, uint32_t job_id,
     if (bip34.empty() || bip34.size() > bip34_reserve) return std::nullopt;
     // A replacement on the same tip must give the miner new hash space even
     // when its payout and channel extranonce have not changed.
+    // The tag follows the height, where pools and explorers expect a
+    // coinbase's text.
+    auto const tag = tag_push(coinbase_tag);
+    bip34.insert(bip34.end(), tag.begin(), tag.end());
     auto const generation = to_little_endian(job_id);
     bip34.insert(bip34.end(), generation.begin(), generation.end());
     // BCH required 100-byte transactions before CashTokens reduced the
@@ -288,7 +326,8 @@ bool within_template(blockchain::mining_template const& tmpl, size_t coinbase_si
 
 std::optional<declared_work> make_declared_work(blockchain::mining_template const& tmpl,
     domain::chain::output::list const& outputs, uint32_t generation,
-    data_chunk const& upstream_prefix, uint16_t upstream_extranonce_size) {
+    data_chunk const& upstream_prefix, uint16_t upstream_extranonce_size,
+    data_chunk const& coinbase_tag) {
     auto const target = domain::chain::compact::from_compact(tmpl.bits);
     // Coinbase prefix and suffix are B0_64K. The transaction list is not:
     // this builder sends the merkle path. DeclareMiningJob's SEQ0_64K txid
@@ -305,7 +344,7 @@ std::optional<declared_work> make_declared_work(blockchain::mining_template cons
     for (auto const& tx : tmpl.selection.txs) {
         if ( ! tx) return std::nullopt;
     }
-    auto parts = split_coinbase(tmpl.height, generation, upstream_prefix,
+    auto parts = split_coinbase(tmpl.height, generation, coinbase_tag, upstream_prefix,
         upstream_extranonce_size, outputs);
     if ( ! parts || ! within_template(tmpl, parts->size)) return std::nullopt;
 
@@ -388,6 +427,19 @@ std::optional<declared_work> make_payout_work(blockchain::mining_template const&
     return work;
 }
 
+data_chunk coinbase_tag_bytes(std::string_view text) {
+    auto const tag = fitted_coinbase_tag(text);
+    return data_chunk(tag.begin(), tag.end());
+}
+
+std::string coinbase_tag_warning(std::string_view text) {
+    auto const whole = trim_spaces(text);
+    auto const tag = fitted_coinbase_tag(text);
+    if (tag.size() == whole.size()) return {};
+    return std::format("sv2.coinbase_tag is {} bytes, more than the {} a coinbase scriptSig "
+        "leaves it; coinbases carry \"{}\"", whole.size(), max_coinbase_tag_size, tag);
+}
+
 std::string mining_startup_reason(sv2_settings const& settings, domain::config::network network) {
     if ( ! settings.mining.enabled) return {};
     if ( ! settings.enabled) return "sv2.mining.enabled requires sv2.enabled";
@@ -455,9 +507,11 @@ std::optional<payout> payout_from_address(std::string_view address,
 #endif
 }
 
-work_engine::work_engine(uint64_t connection_salt, std::shared_ptr<uint64_t> pool_allocations)
+work_engine::work_engine(uint64_t connection_salt, std::shared_ptr<uint64_t> pool_allocations,
+    data_chunk coinbase_tag)
     : salt_(connection_salt)
     , pool_allocations_(std::move(pool_allocations))
+    , coinbase_tag_(std::move(coinbase_tag))
 {}
 
 hash_digest work_engine::choose_target(float hashrate, hash_digest const& max_target) const {
@@ -697,7 +751,7 @@ std::optional<work_job> work_engine::build(channel& slot,
             slot.extranonce_size, paid, pool_.coinbase_version,
             pool_.coinbase_input_sequence, pool_.coinbase_locktime);
     } else {
-        parts = split_coinbase(tmpl.height, generation, slot.extranonce_prefix,
+        parts = split_coinbase(tmpl.height, generation, coinbase_tag_, slot.extranonce_prefix,
             slot.extranonce_size, paid);
     }
     if ( ! parts) {

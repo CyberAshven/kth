@@ -58,6 +58,10 @@ inline constexpr size_t max_remembered_shares = 1024;
 inline constexpr size_t max_remembered_requests = 1024;
 inline constexpr size_t extranonce_prefix_size = 12;
 inline constexpr size_t coinbase_script_limit = 100;
+// Longest sv2.coinbase_tag. Written as one data push (its length, then its
+// bytes), with the largest BIP34 push, the generation and a 32-byte extranonce
+// it leaves the scriptSig within coinbase_script_limit.
+inline constexpr size_t max_coinbase_tag_size = 40;
 
 // Four allocation bytes distinguish channels and renewals across connections;
 // four rollable bytes leave miners 2^32 coinbases and fit an eight-byte grant.
@@ -91,6 +95,19 @@ struct payout {
 // the deadline for a first channel is zero.
 [[nodiscard]]
 std::string mining_startup_reason(sv2_settings const& settings, domain::config::network network);
+
+// sv2.coinbase_tag as every coinbase carries it: spaces at its ends dropped,
+// then, past max_coinbase_tag_size bytes, cut at the last UTF-8 character
+// boundary that fits, without the spaces the cut leaves at its end. A tag is
+// cut to fit, never refused: BCH still limits a coinbase scriptSig to 100
+// bytes, and the tag gets the 40 the other pushes leave.
+[[nodiscard]]
+data_chunk coinbase_tag_bytes(std::string_view text);
+
+// Empty when sv2.coinbase_tag is written whole. Otherwise the warning the
+// node logs at startup, naming the tag the coinbases carry.
+[[nodiscard]]
+std::string coinbase_tag_warning(std::string_view text);
 
 // The script the configured cashaddr pays. `error` explains a refusal.
 [[nodiscard]]
@@ -210,7 +227,8 @@ struct pool_binding {
 [[nodiscard]]
 std::optional<declared_work> make_declared_work(blockchain::mining_template const& tmpl,
     domain::chain::output::list const& outputs, uint32_t generation,
-    data_chunk const& upstream_prefix, uint16_t upstream_extranonce_size);
+    data_chunk const& upstream_prefix, uint16_t upstream_extranonce_size,
+    data_chunk const& coinbase_tag = {});
 
 // The longest coinbase_script_head Requested Payout Outputs allows. The pool
 // writes the push of a coinbase tag of up to 64 bytes after it, and with a
@@ -276,8 +294,9 @@ public:
     // connections that would otherwise reuse channel ids.
     // A shared allocation counter enables JD's fixed downstream reserve. Its
     // users must run on the same strand, as the listener's connections do.
+    // `coinbase_tag` goes into every coinbase built here (sv2.coinbase_tag).
     explicit work_engine(uint64_t connection_salt,
-        std::shared_ptr<uint64_t> pool_allocations = {});
+        std::shared_ptr<uint64_t> pool_allocations = {}, data_chunk coinbase_tag = {});
 
     [[nodiscard]] opened_channel open(open_request const& request);
     [[nodiscard]] update_result update(uint32_t channel_id, float nominal_hash_rate,
@@ -402,6 +421,7 @@ private:
 
     uint64_t const salt_;
     std::shared_ptr<uint64_t> pool_allocations_;
+    data_chunk coinbase_tag_;
     pool_state pool_;
     uint32_t next_channel_ = 1;
     uint32_t next_job_ = 1;

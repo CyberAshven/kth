@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -269,6 +270,91 @@ TEST_CASE("Mining targets track nominal hashes at all finite scales", "[sv2 mini
         REQUIRE(engine.update(1, invalid, maximum_target()).protocol_error);
     }
     REQUIRE(engine.update(0, 1, maximum_target()).unknown);
+}
+
+TEST_CASE("Mining coinbase carries the configured tag right after the height", "[sv2 mining]") {
+    std::string_view const text = "/CyberAshven Knuth/";
+    data_chunk const tag(text.begin(), text.end());
+    work_engine engine(0x1234, {}, tag);
+    auto const channel = engine.open(request(1, channel_kind::extended));
+    auto const tmpl = mining_template();
+    auto const jobs = engine.on_template(tmpl, outputs(tmpl.coinbase_value));
+    REQUIRE(jobs.size() == 1);
+    data_chunk const extra(channel.extranonce_size, 0x24);
+    auto const tx = coinbase(jobs.front(), channel, extra);
+    auto const& script = tx.inputs().front().script().bytes();
+    REQUIRE(script.size() <= coinbase_script_limit);
+    REQUIRE(tx.serialized_size(true) >= 100);
+    // One BIP34 byte for height 1, then the tag as one data push (its length,
+    // then its bytes), then the four generation bytes.
+    REQUIRE(script.front() == 0x51);
+    REQUIRE(script.size() >= 6 + tag.size());
+    REQUIRE(script[1] == tag.size());
+    REQUIRE(std::equal(tag.begin(), tag.end(), script.begin() + 2));
+    auto const raw = to_data_chunk(tx, true);
+    auto const& prefix = jobs.front().coinbase_tx_prefix;
+    REQUIRE(std::equal(channel.extranonce_prefix.begin(), channel.extranonce_prefix.end(),
+        raw.begin() + static_cast<std::ptrdiff_t>(prefix.size())));
+
+    // A payout request (Requested Payout Outputs) carries no tag of its own:
+    // the pool writes it, with sv2.coinbase_tag as the operator name
+    // (sv2_jd_declaration.cpp).
+
+    // A tag one byte past the limit builds no work. sv2.coinbase_tag never
+    // gets there: the node cuts it to the longest tag, and starts.
+    data_chunk const long_tag(max_coinbase_tag_size + 1, 'x');
+    work_engine refused(0x1234, {}, long_tag);
+    (void)refused.open(request(1, channel_kind::extended));
+    REQUIRE(refused.on_template(tmpl, outputs(tmpl.coinbase_value)).empty());
+    data_chunk const longest(max_coinbase_tag_size, 'x');
+    work_engine fitted(0x1234, {}, longest);
+    (void)fitted.open(request(1, channel_kind::extended));
+    REQUIRE(fitted.on_template(tmpl, outputs(tmpl.coinbase_value)).size() == 1);
+    node::sv2_settings settings;
+    settings.coinbase_tag = std::string(max_coinbase_tag_size + 1, 'x');
+    REQUIRE(mining_startup_reason(settings, domain::config::network::regtest).empty());
+    REQUIRE(coinbase_tag_bytes(settings.coinbase_tag) == longest);
+}
+
+TEST_CASE("Mining cuts sv2.coinbase_tag to fit and never refuses it", "[sv2 mining]") {
+    auto const as_text = [](data_chunk const& bytes) {
+        return std::string(bytes.begin(), bytes.end());
+    };
+
+    SECTION("a tag that fits is written as configured, without the spaces at its ends") {
+        REQUIRE(as_text(coinbase_tag_bytes("  My Pool  ")) == "My Pool");
+        REQUIRE(coinbase_tag_warning("  My Pool  ").empty());
+        REQUIRE(coinbase_tag_bytes("").empty());
+        REQUIRE(coinbase_tag_bytes("   ").empty());
+        REQUIRE(coinbase_tag_warning("").empty());
+        std::string const longest(max_coinbase_tag_size, 'x');
+        REQUIRE(as_text(coinbase_tag_bytes(longest)) == longest);
+        REQUIRE(coinbase_tag_warning(longest).empty());
+    }
+
+    SECTION("a longer tag is cut without the space the cut leaves") {
+        std::string const text = std::string(max_coinbase_tag_size - 1, 'x') + " yz";
+        REQUIRE(as_text(coinbase_tag_bytes(text)) == std::string(max_coinbase_tag_size - 1, 'x'));
+        auto const warning = coinbase_tag_warning(text);
+        REQUIRE(warning.find("is 42 bytes, more than the 40") != std::string::npos);
+    }
+
+    SECTION("a cut never splits a UTF-8 character") {
+        // U+00E9 is two bytes, C3 A9; the 40th byte would be its first.
+        std::string const text = std::string(max_coinbase_tag_size - 1, 'x') + "\xc3\xa9";
+        REQUIRE(as_text(coinbase_tag_bytes(text)) == std::string(max_coinbase_tag_size - 1, 'x'));
+        REQUIRE_FALSE(coinbase_tag_warning(text).empty());
+        // Ending exactly on the limit, it stays whole.
+        std::string const fits = std::string(max_coinbase_tag_size - 2, 'x') + "\xc3\xa9";
+        REQUIRE(as_text(coinbase_tag_bytes(fits)) == fits);
+    }
+
+    SECTION("a long tag never stops the node") {
+        node::sv2_settings settings;
+        settings.coinbase_tag = std::string(3 * max_coinbase_tag_size, 'x');
+        REQUIRE(mining_startup_reason(settings, domain::config::network::regtest).empty());
+        REQUIRE(coinbase_tag_bytes(settings.coinbase_tag).size() == max_coinbase_tag_size);
+    }
 }
 
 TEST_CASE("Mining coinbase preserves the supplied payout split and merkle path", "[sv2 mining]") {

@@ -786,6 +786,27 @@ TEST_CASE("sv2 JD payout request carries the token, template, script head and ta
     REQUIRE(allocation().coinbase_tx_outputs.size() >= output_bytes(paid_outputs()).size());
 }
 
+TEST_CASE("sv2 JD payout request names sv2.coinbase_tag as the operator, not in the head", "[sv2 jd]") {
+    auto const tmpl = mining_template();
+    auto const upstream = channel();
+    std::string const name = "My Pool";
+    auto const tag = node::mining::coinbase_tag_bytes("  " + name + "  ");
+    REQUIRE(tag == data_chunk(name.begin(), name.end()));
+    jd_declaration state("account.worker", true, tag);
+    state.use_payout_outputs(true);
+    REQUIRE(state.start(tmpl, upstream).error.empty());
+    auto const allocated = process(state, jd_peer::declaration, allocation());
+    REQUIRE(allocated.error.empty());
+    auto const request = decode<request_payout_outputs>(allocated.declaration);
+    // The pool fits the name into its tag; the node sends it as configured
+    // and keeps it out of the bytes before the pool's tag.
+    REQUIRE(request.operator_name == name);
+    REQUIRE(request.node_subversion == node::get_user_agent({}));
+    REQUIRE(request.coinbase_script_head == script_head(1));
+    REQUIRE(std::search(request.coinbase_script_head.begin(), request.coinbase_script_head.end(),
+        tag.begin(), tag.end()) == request.coinbase_script_head.end());
+}
+
 TEST_CASE("sv2 JD payout script head stays within the extension's 23 bytes", "[sv2 jd]") {
     // The largest height the request's U32 field holds needs a five-byte script
     // number, so the head is at most 11 bytes whatever the generation.

@@ -87,6 +87,11 @@ struct KND_API sv2_settings {
     std::string authority_public_key;
     /// The lifetime of the certificates the node signs.
     uint32_t certificate_validity_seconds = 30 * 24 * 60 * 60;
+    /// Written into the coinbase of every job this node builds, solo or
+    /// declared to a pool, as one data push right after the BIP34 height.
+    /// Empty writes nothing. A longer tag is cut to
+    /// mining::max_coinbase_tag_size bytes (mining::coinbase_tag_bytes).
+    std::string coinbase_tag;
     mining_settings mining;
     jd_settings jd;
 };

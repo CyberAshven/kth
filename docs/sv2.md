@@ -310,6 +310,16 @@ Distribution; without `sv2.noise` its frames are plaintext too.
   (SV2 section 5.3.2). A refused open does not count. Only the wait for the
   first channel is limited: a connection whose channels all close later stays
   open. Template Distribution connections have no channels and no such deadline.
+- `sv2.coinbase_tag` (default empty, at most 40 bytes) is written into the
+  scriptSig of every coinbase the node builds, for its own Mining channels and
+  for jobs it declares to a pool, right after the BIP34 height and before the
+  job's four generation bytes and the extranonce, where pools put their text.
+  BCH limits a coinbase scriptSig to 100 bytes, which leaves the tag 40. The
+  spaces at its ends are dropped, and a longer tag is cut to 40 bytes, never
+  in the middle of a UTF-8 character, with a warning at startup; it never
+  stops the node. A job declared with Requested Payout Outputs is the
+  exception: the pool writes its tag, and the node sends `sv2.coinbase_tag` as
+  the operator name for it (see below).
 - Standard channels receive `NewMiningJob` with a merkle root computed by the
   node. Extended channels receive `NewExtendedMiningJob` with coinbase prefix
   and suffix, the merkle branch, a unique extranonce prefix and 12 to 32 bytes
@@ -507,7 +517,9 @@ and nbits, and what the pool needs to write the coinbase tag of the job:
 - `coinbase_script_head`, the coinbase scriptSig bytes before the tag: the
   BIP34 height push, then the declaration's generation as one four-byte data
   push. It is at most 11 bytes, within the extension's 23.
-- `operator_name`, empty: the node has no setting that names its operator.
+- `operator_name`, `sv2.coinbase_tag` as the node writes it in its own
+  coinbases; empty when it is not set. The pool fits it to its tag under its
+  own rules.
 - `node_subversion`, the node's BIP 14 user agent, the `subversion` of
   `getnetworkinfo`, for example `/Knuth:1.5.2/`.
 
