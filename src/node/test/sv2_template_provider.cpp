@@ -528,6 +528,21 @@ template_pair receive_template(listener_fixture& fixture, ::asio::ip::tcp::socke
     return job;
 }
 
+// What a new tip brings after its coinbase-only template and SetNewPrevHash:
+// the full template for the same tip, not a future one, with its
+// TemplateLimits and push, and no SetNewPrevHash of its own.
+new_template receive_full_template(listener_fixture& fixture, ::asio::ip::tcp::socket& client,
+    template_pair const& first) {
+    auto full = fixture.receive<new_template>(client);
+    REQUIRE_FALSE(full.future_template);
+    REQUIRE(full.template_id > first.work.template_id);
+    auto const limits = fixture.receive<template_limits>(client);
+    REQUIRE(limits.template_id == full.template_id);
+    auto const pushed = receive_push(fixture, client);
+    (void)collect(pushed, full.template_id);
+    return full;
+}
+
 template_pair template_messages(template_provider_session::result const& result) {
     REQUIRE_FALSE(result.close);
     byte_reader reader(result.response);
@@ -560,6 +575,33 @@ template_pair template_messages(template_provider_session::result const& result)
     }
     REQUIRE(reader.is_exhausted());
     return {std::move(*work), std::move(*prev), limits};
+}
+
+// A later selection for a tip already active: a NewTemplate that is not a
+// future one, its TemplateLimits, and no SetNewPrevHash.
+std::pair<new_template, template_limits> template_update_messages(
+    template_provider_session::result const& result) {
+    REQUIRE_FALSE(result.close);
+    byte_reader reader(result.response);
+    auto const first_header = message_header::from_data(reader);
+    REQUIRE(first_header.has_value());
+    REQUIRE(first_header->msg_type == new_template::message_type);
+    auto const first_payload = reader.read_bytes(first_header->msg_length);
+    REQUIRE(first_payload.has_value());
+    byte_reader first_reader(*first_payload);
+    auto work = new_template::from_data(first_reader);
+    REQUIRE(work.has_value());
+    REQUIRE(first_reader.is_exhausted());
+    auto const second_header = message_header::from_data(reader);
+    REQUIRE(second_header.has_value());
+    REQUIRE(second_header->extension_type == large_templates_extension);
+    REQUIRE(second_header->msg_type == template_limits::message_type);
+    REQUIRE(second_header->msg_length == template_limits::serialized_size());
+    auto const limits = template_limits::from_data(reader);
+    REQUIRE(limits.has_value());
+    REQUIRE(limits->template_id == work->template_id);
+    REQUIRE(reader.is_exhausted());
+    return {std::move(*work), *limits};
 }
 
 blockchain::mining_template empty_template() {
@@ -1032,6 +1074,107 @@ TEST_CASE("sv2 session holds work for a tip only until the tip or the constraint
         REQUIRE(process(session, coinbase_output_constraints{400, 5}).constraints_changed);
         REQUIRE_FALSE(session.has_work_for(tip));
         (void)session.set_template(value);
+        REQUIRE(session.has_work_for(tip));
+    }
+}
+
+TEST_CASE("sv2 session follows a coinbase-only template with the full one for its tip", "[sv2 template_provider]") {
+    auto quick = empty_template();
+    quick.height = 10;
+    auto const tip = quick.previous_block_hash;
+    auto session = ready_session();
+    auto const first = template_messages(session.set_coinbase_only_template(quick));
+    REQUIRE(first.work.future_template);
+    REQUIRE(first.prev.prev_hash == tip);
+    REQUIRE(first.prev.n_bits == quick.bits);
+    // The client mines the coinbase-only work, and the full template is owed:
+    // the next wake-up asks for it rather than counting the tip as served.
+    REQUIRE_FALSE(session.has_work_for(tip));
+    REQUIRE(session.awaits_full_template_for(tip));
+    // A wake-up before the full template is ready, such as the end of a
+    // transition that refused it, brings no second SetNewPrevHash.
+    require_silent(session.set_coinbase_only_template(quick));
+    REQUIRE(session.awaits_full_template_for(tip));
+
+    auto full = quick;
+    // Another nBits, as a later clock may give on a network with a
+    // minimum-difficulty rule, and fees on top of the subsidy.
+    full.bits = quick.bits - 1;
+    full.coinbase_value = quick.coinbase_value + 1000;
+    auto const update = session.update_template(full);
+    REQUIRE_FALSE(update.close);
+    // A NewTemplate for the tip already activated, its bounds, no
+    // SetNewPrevHash.
+    auto const [work, update_limits] = template_update_messages(update);
+    REQUIRE_FALSE(work.future_template);
+    REQUIRE(work.template_id == first.work.template_id + 1);
+    REQUIRE(work.coinbase_tx_value_remaining == full.coinbase_value);
+    REQUIRE(update_limits.template_id == work.template_id);
+    REQUIRE(session.has_work_for(tip));
+    REQUIRE_FALSE(session.awaits_full_template_for(tip));
+
+    // A solution on either template is judged on the tip and with the nBits
+    // the SetNewPrevHash carried, which the client mined with.
+    for (auto const& job : {first, template_pair{work, first.prev}}) {
+        CAPTURE(job.work.template_id);
+        auto const solution = solution_message(job, domain::chain::block({}, {coinbase_for(job)}));
+        auto const submitted = process(session, solution);
+        REQUIRE(submitted.solution);
+        REQUIRE(submitted.solution->header().previous_block_hash() == tip);
+        REQUIRE(submitted.solution->header().bits() == quick.bits);
+    }
+}
+
+TEST_CASE("sv2 session starts new work for a selection it holds no work for", "[sv2 template_provider]") {
+    hash_digest other{};
+    other[0] = 1;
+    auto value = empty_template();
+    value.height = 10;
+    auto const tip = value.previous_block_hash;
+    auto session = ready_session();
+
+    SECTION("no work yet") {
+        auto const pair = template_messages(session.update_template(value));
+        REQUIRE(pair.work.future_template);
+        REQUIRE(session.has_work_for(tip));
+    }
+    SECTION("full work for another tip") {
+        (void)session.set_template(value);
+        session.set_tip(other, 10);
+        auto next = value;
+        next.previous_block_hash = other;
+        next.height = 11;
+        auto const pair = template_messages(session.update_template(next));
+        REQUIRE(pair.work.future_template);
+        REQUIRE(pair.prev.prev_hash == other);
+        REQUIRE(session.has_work_for(other));
+    }
+    SECTION("coinbase-only work for another tip") {
+        (void)session.set_coinbase_only_template(value);
+        session.set_tip(other, 10);
+        REQUIRE_FALSE(session.awaits_full_template_for(tip));
+        REQUIRE_FALSE(session.awaits_full_template_for(other));
+        auto next = value;
+        next.previous_block_hash = other;
+        next.height = 11;
+        auto const pair = template_messages(session.update_template(next));
+        REQUIRE(pair.prev.prev_hash == other);
+        REQUIRE(session.has_work_for(other));
+    }
+    SECTION("new constraints") {
+        (void)session.set_coinbase_only_template(value);
+        REQUIRE(process(session, coinbase_output_constraints{400, 5}).constraints_changed);
+        REQUIRE_FALSE(session.awaits_full_template_for(tip));
+        auto const pair = template_messages(session.update_template(value));
+        REQUIRE(pair.work.future_template);
+        REQUIRE(session.has_work_for(tip));
+    }
+    SECTION("full work for the same tip takes a later selection as a current template") {
+        (void)session.set_template(value);
+        auto const update = session.update_template(value);
+        auto const [work, limits] = template_update_messages(update);
+        REQUIRE_FALSE(work.future_template);
+        REQUIRE(limits.template_id == work.template_id);
         REQUIRE(session.has_work_for(tip));
     }
 }
@@ -1931,6 +2074,9 @@ TEST_CASE("sv2 solved templates connect and notify ready clients without a reque
     REQUIRE(next.work.template_id > job.work.template_id);
     REQUIRE(observer_next.work.template_id > observed.work.template_id);
     REQUIRE(next.work.future_template);
+    REQUIRE(next.work.merkle_path.empty());
+    (void)receive_full_template(fixture, *miner, next);
+    (void)receive_full_template(fixture, *observer, observer_next);
     REQUIRE(next.prev.prev_hash == solved.hash());
     REQUIRE(observer_next.prev.prev_hash == solved.hash());
     auto const view = fixture.chain.chain().chain_view();
@@ -1957,6 +2103,60 @@ TEST_CASE("sv2 solved templates connect and notify ready clients without a reque
     fixture.stop();
 }
 
+TEST_CASE("sv2 sends a new tip's coinbase-only work before the mempool, then the full template", "[sv2 template_provider]") {
+    listener_fixture fixture(loopback_settings(), true);
+    auto const trunk = seed_chain(fixture, 101);
+    submission_pipeline pipeline(fixture);
+    auto client = fixture.connect(fixture.start());
+    set_up(fixture, *client);
+    auto const job = request_template(fixture, *client);
+    REQUIRE(job.work.merkle_path.empty());
+
+    // Two transactions wait in the mempool when the block on the empty work
+    // connects, so the full template for the new tip holds them.
+    auto const view = fixture.chain.chain().chain_view();
+    REQUIRE(view);
+    auto const& funding = trunk.front().transactions().front();
+    auto const parent = test::spend_p2pkh(funding, 0,
+        funding.outputs().front().value() - 1000, view->state->enabled_flags());
+    auto const child = test::spend_p2pkh(parent, 0,
+        parent.outputs().front().value() - 1000, view->state->enabled_flags());
+    for (auto const& tx : {parent, child}) {
+        REQUIRE(fixture.execute(fixture.chain.chain().submit_transaction(
+            std::make_shared<domain::message::transaction const>(tx))) == error::success);
+    }
+
+    auto const solved = solution_block(job, {});
+    fixture.write(*client, frame(solution_message(job, solved)));
+    auto const quick = receive_template(fixture, *client);
+    REQUIRE(quick.work.future_template);
+    REQUIRE(quick.prev.prev_hash == solved.hash());
+    REQUIRE(quick.work.merkle_path.empty());
+    auto const full = receive_full_template(fixture, *client, quick);
+    REQUIRE(full.merkle_path.size() == 2);
+    REQUIRE(full.coinbase_tx_value_remaining == quick.work.coinbase_tx_value_remaining + 2000);
+    REQUIRE(full.coinbase_prefix == quick.work.coinbase_prefix);
+
+    fixture.write(*client, frame(request_transaction_data{quick.work.template_id}));
+    REQUIRE(fixture.receive<request_transaction_data_success>(*client).transaction_list.empty());
+    fixture.write(*client, frame(request_transaction_data{full.template_id}));
+    auto const data = fixture.receive<request_transaction_data_success>(*client);
+    REQUIRE(data.transaction_list.size() == 2);
+
+    // A block on the full template, mined with the SetNewPrevHash of the
+    // coinbase-only one, connects with both transactions.
+    template_pair const full_job{full, quick.prev};
+    auto const filled = solution_block(full_job, data.transaction_list);
+    fixture.write(*client, frame(solution_message(full_job, filled)));
+    auto const after = receive_template(fixture, *client);
+    REQUIRE(after.prev.prev_hash == filled.hash());
+    (void)receive_full_template(fixture, *client, after);
+    REQUIRE(fixture.chain.chain().chain_view()->tip_hash == filled.hash());
+    fixture.finish_writing(*client);
+    fixture.require_closed(*client);
+    fixture.stop();
+}
+
 TEST_CASE("sv2 submits solutions for the replaced tip's templates, not older ones", "[sv2 template_provider]") {
     listener_fixture fixture(loopback_settings(), true);
     (void)seed_chain(fixture, 5);
@@ -1968,6 +2168,7 @@ TEST_CASE("sv2 submits solutions for the replaced tip's templates, not older one
     fixture.write(*client, frame(solution_message(job, solved)));
     auto const next = receive_template(fixture, *client);
     REQUIRE(next.prev.prev_hash == solved.hash());
+    (void)receive_full_template(fixture, *client, next);
 
     // A block found on the replaced tip's work, sent after the new tip: a
     // rival at the same height, which the chain judges and keeps as a side
@@ -1990,6 +2191,7 @@ TEST_CASE("sv2 submits solutions for the replaced tip's templates, not older one
     fixture.write(*client, frame(solution_message(next, extended)));
     auto const latest = receive_template(fixture, *client);
     REQUIRE(latest.prev.prev_hash == extended.hash());
+    (void)receive_full_template(fixture, *client, latest);
     late.prev.header_timestamp += 1;
     auto const older = solution_block(late, {});
     fixture.write(*client, frame(solution_message(late, older)));
@@ -2074,6 +2276,7 @@ TEST_CASE("sv2 keeps a client through a moment without a template and sends one 
     chain.end_transition();
     auto const job = receive_template(fixture, *client);
     CHECK(job.work.future_template);
+    (void)receive_full_template(fixture, *client, job);
     fixture.stop();
     fixture.require_closed(*client);
 }

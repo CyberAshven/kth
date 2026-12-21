@@ -3919,6 +3919,79 @@ block_chain::fetch_template() const {
         .sequence_locks = domain::chain::script::is_enabled(state->enabled_flags(), domain::machine::script_flags::bip68_rule)});
 }
 
+namespace {
+
+// The template for the block after the tip `published` names, holding
+// `selection`, with its header fields read from the same publication.
+std::expected<mining_template, code> next_block_template(
+    block_chain::published_chain_view const& published,
+    block_template selection, uint32_t now, bool retarget) {
+    auto const& state = published.state;
+    // CHIP-2025-03 v1.3.0: refuse to serve a template during a dead second
+    // (mtp_prev == now + 720 post-activation, or mtp_prev >= now + 7200) where
+    // no timestamp satisfies both t > mtp_prev and t <= max_time.
+    auto const mtp_prev = state->median_time_past();
+#if defined(KTH_CURRENCY_BCH)
+    bool const faster_blocks_active = state->is_faster_blocks_active();
+#else
+    bool const faster_blocks_active = false;
+#endif
+    int64_t const min_time_64 = static_cast<int64_t>(mtp_prev) + 1;
+    int64_t const max_time_64 = domain::chain::max_block_time(
+        faster_blocks_active, static_cast<int64_t>(mtp_prev), static_cast<int64_t>(now));
+    if (min_time_64 > max_time_64) {
+        return std::unexpected(error::futuristic_timestamp);
+    }
+    auto const clamped_max_time = static_cast<uint32_t>(std::clamp<int64_t>(
+        max_time_64, 0, static_cast<int64_t>(std::numeric_limits<uint32_t>::max())));
+    auto const clamped_cur_time = std::min(std::max(mtp_prev + 1u, now), clamped_max_time);
+
+    // 0x20000000: the BIP9 version base. BCH has no active version-bits signaling,
+    // and miners routinely override this, so it is only a sensible default.
+    return make_mining_template(
+        0x20000000U,
+        published.tip_hash,
+        state->height(),
+        state->get_next_work_required(clamped_cur_time),
+        mtp_prev,
+        now,
+        state->dynamic_max_block_size(),
+        state->dynamic_max_block_sigchecks(),
+        std::move(selection)
+#if defined(KTH_CURRENCY_BCH)
+        , state->ticks()
+#endif
+        , retarget);
+}
+
+} // namespace
+
+std::expected<blockchain::mining_template, code>
+block_chain::coinbase_only_mining_template(std::optional<uint32_t> request_time) const {
+    if (stopped()) {
+        return std::unexpected(error::service_stopped);
+    }
+    // The same refusals as fetch_mining_template: no work while the node is
+    // behind its headers (#1124) or a transition holds the chain.
+    auto const ready = synchronization();
+    if ( ! ready.synchronized()) {
+        return std::unexpected(ready.caught_up ? error::node_stale : error::node_behind);
+    }
+    chain_view_ptr published;
+    {
+        captured_lease const lease(capture_gate_);
+        if ( ! lease) {
+            return std::unexpected(error::transition_in_progress);
+        }
+        published = chain_view();
+        if ( ! published) {
+            return std::unexpected(error::not_found);
+        }
+    }
+    auto const now = request_time.value_or(static_cast<uint32_t>(zulu_time()));
+    return next_block_template(*published, block_template{}, now, settings_.retarget);
+}
+
 awaitable_expected<blockchain::mining_template>
 block_chain::fetch_mining_template(uint64_t coinbase_reserve_size) const {
     co_return co_await fetch_mining_template(coinbase_reserve_size, std::nullopt);
@@ -4129,47 +4202,16 @@ block_chain::fetch_mining_template(blockchain::coinbase_reserve reserve, std::op
 #endif
         .sequence_locks = domain::chain::script::is_enabled(state->enabled_flags(), domain::machine::script_flags::bip68_rule)});
 
-    // CHIP-2025-03 v1.3.0: refuse to serve a template during a dead second
-    // (mtp_prev == now + 720 post-activation, or mtp_prev >= now + 7200) where
-    // no timestamp satisfies both t > mtp_prev and t <= max_time.
-    auto const mtp_prev = state->median_time_past();
-#if defined(KTH_CURRENCY_BCH)
-    bool const faster_blocks_active = state->is_faster_blocks_active();
-#else
-    bool const faster_blocks_active = false;
-#endif
-    int64_t const min_time_64 = static_cast<int64_t>(mtp_prev) + 1;
-    int64_t const max_time_64 = domain::chain::max_block_time(
-        faster_blocks_active, static_cast<int64_t>(mtp_prev), static_cast<int64_t>(now));
-    if (min_time_64 > max_time_64) {
-        co_return std::unexpected(error::futuristic_timestamp);
+    auto built = next_block_template(*published, std::move(selection), now, settings_.retarget);
+    if ( ! built) {
+        co_return std::unexpected(built.error());
     }
-    auto const clamped_max_time = static_cast<uint32_t>(std::clamp<int64_t>(
-        max_time_64, 0, static_cast<int64_t>(std::numeric_limits<uint32_t>::max())));
-    auto const clamped_cur_time = std::min(std::max(mtp_prev + 1u, now), clamped_max_time);
-
-    // 0x20000000: the BIP9 version base. BCH has no active version-bits signaling,
-    // and miners routinely override this, so it is only a sensible default.
-    auto built = make_mining_template(
-        0x20000000U,
-        previous,
-        height,
-        state->get_next_work_required(clamped_cur_time),
-        mtp_prev,
-        now,
-        state->dynamic_max_block_size(),
-        state->dynamic_max_block_sigchecks(),
-        std::move(selection)
-#if defined(KTH_CURRENCY_BCH)
-        , state->ticks()
-#endif
-        , settings_.retarget);
     // Sampled inside the lease, so it names these entries; a cache hit serves
     // it with them.
-    built.mempool_generation = view.generation;
+    built->mempool_generation = view.generation;
 
     auto next = boost::make_shared<template_snapshot>(
-        template_snapshot{std::move(built), previous, view.generation, now,
+        template_snapshot{std::move(*built), previous, view.generation, now,
             coinbase_reserve_size, coinbase_reserve_sigchecks});
     template_cache_.store(next);
     co_return next->value;
