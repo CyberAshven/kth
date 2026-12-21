@@ -123,6 +123,10 @@ class KthRecipe(KnuthConanFileV2):
         # Stratum V2 for pools and miners. Not part of the consensus protocol,
         # so off unless asked for.
         "sv2": [True, False],
+        # Wallet support in the node: answers for the wallet of the node's own
+        # user. Not part of the consensus protocol, so off unless asked for.
+        # It needs neutrino, whose script keys and input prefixes it uses.
+        "wallet": [True, False],
         # Signatures of two schemes at once, secp256k1 and a post-quantum one
         # (CHIP-2026-06). A draft, in no network upgrade, so off unless asked
         # for.
@@ -178,6 +182,7 @@ class KthRecipe(KnuthConanFileV2):
         "i2p": False,
         "bloom_filters": False,
         "sv2": False,
+        "wallet": False,
         "hybrid_signatures": False,
         "embed_utxo_bloom": False,
         "utxoz_reference": False,
@@ -211,6 +216,8 @@ class KthRecipe(KnuthConanFileV2):
         # the basic filter of BIP158.
         if self.options.neutrino and self.options.currency != "BCH":
             raise ConanInvalidConfiguration("neutrino requires currency=BCH")
+        if self.options.wallet and not self.options.neutrino:
+            raise ConanInvalidConfiguration("wallet requires neutrino")
         # The proposal is one of Bitcoin Cash.
         if self.options.hybrid_signatures and self.options.currency != "BCH":
             raise ConanInvalidConfiguration("hybrid_signatures requires currency=BCH")
@@ -445,6 +452,7 @@ class KthRecipe(KnuthConanFileV2):
         tc.variables["KTH_WITH_I2P"] = option_on_off(self.options.i2p)
         tc.variables["KTH_WITH_BLOOM_FILTERS"] = option_on_off(self.options.bloom_filters)
         tc.variables["KTH_WITH_SV2"] = option_on_off(self.options.sv2)
+        tc.variables["KTH_WITH_WALLET"] = option_on_off(self.options.wallet)
         tc.variables["KTH_WITH_HYBRID_SIGNATURES"] = option_on_off(self.options.hybrid_signatures)
         tc.variables["KTH_EMBED_UTXO_BLOOM"] = option_on_off(self.options.embed_utxo_bloom)
         tc.variables["KTH_UTXOZ_REFERENCE_MODE"] = option_on_off(self.options.utxoz_reference)
@@ -754,6 +762,8 @@ class KthRecipe(KnuthConanFileV2):
             self.cpp_info.components["node"].defines.append("KTH_WITH_BLOOM_FILTERS")
         if self.options.sv2 and self.settings.os != "Emscripten":
             self.cpp_info.components["node"].defines.append("KTH_WITH_SV2")
+        if self.options.wallet and self.settings.os != "Emscripten":
+            self.cpp_info.components["node"].defines.append("KTH_WITH_WALLET")
         # Node depends on blockchain and optionally network (if not Emscripten).
         # ftxui is consumed by the node-exe TUI dashboard (executable, not a
         # library component); listing it here keeps Conan 2's strict
