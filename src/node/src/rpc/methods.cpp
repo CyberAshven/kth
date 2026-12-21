@@ -472,6 +472,97 @@ std::expected<std::string, rpc_error> render_block_submission(
     return w.str();
 }
 
+// Translate only information supplied by admission. Some KTH codes combine
+// multiple BCHN rejection reasons; those cannot be reconstructed at the RPC
+// boundary and use BIP22's generic "rejected" instead of a KTH diagnostic.
+[[nodiscard]]
+std::optional<std::string> bip22_reject_reason(code const& ec, uint32_t version) {
+    static constexpr std::pair<error::error_code_t, std::string_view> reasons[]{
+        {error::invalid_proof_of_work, "high-hash"},
+        {error::futuristic_timestamp, "time-too-new"},
+        {error::checkpoints_failed, "bad-fork-prior-to-checkpoint"},
+        {error::incorrect_proof_of_work, "bad-diffbits"},
+        {error::timestamp_too_early, "time-too-old"},
+        {error::orphan_block, "prev-blk-not-found"},
+        {error::store_block_missing_parent, "prev-blk-not-found"},
+        {error::invalid_previous_block, "bad-prevblk"},
+        {error::block_size_limit, "bad-blk-length"},
+        {error::empty_block, "bad-cb-missing"},
+        {error::first_not_coinbase, "bad-cb-missing"},
+        {error::extra_coinbases, "bad-tx-coinbase"},
+        {error::internal_duplicate, "bad-txns-duplicate"},
+        {error::block_internal_double_spend, "bad-txns-inputs-missingorspent"},
+        {error::merkle_mismatch, "bad-txnmrklroot"},
+        {error::block_non_final, "bad-txns-nonfinal"},
+        {error::coinbase_height_mismatch, "bad-cb-height"},
+        {error::coinbase_value_limit, "bad-cb-amount"},
+        {error::previous_output_null, "bad-txns-prevout-null"},
+        {error::invalid_coinbase_script_size, "bad-cb-length"},
+        {error::coinbase_transaction, "bad-tx-coinbase"},
+        {error::transaction_internal_double_spend, "bad-txns-inputs-duplicate"},
+        {error::transaction_size_limit, "bad-txns-oversize"},
+        {error::transaction_non_final, "bad-txns-nonfinal"},
+        {error::unspent_duplicate, "bad-txns-BIP30"},
+        {error::missing_previous_output, "bad-txns-inputs-missingorspent"},
+        {error::double_spend, "bad-txns-inputs-missingorspent"},
+        {error::coinbase_maturity, "bad-txns-premature-spend-of-coinbase"},
+        {error::spend_exceeds_value, "bad-txns-in-belowout"},
+        {error::sequence_locked, "bad-txns-nonfinal"},
+        {error::invalid_tx_version, "bad-txns-version"},
+        {error::transaction_version_out_of_range, "bad-txns-version"},
+        {error::empty_transaction, "rejected"},
+        {error::spend_overflow, "rejected"},
+        {error::premature_validation, "rejected"},
+        {error::finalized_header_violation, "rejected"},
+#if defined(KTH_CURRENCY_BCH)
+        {error::non_canonical_ordered, "tx-ordering"},
+        {error::invalid_bitfield, "bad-txns-token-bad-bitfield"},
+        {error::token_amount_negative, "bad-txns-token-amount-negative"},
+        {error::token_fungible_only_amount_zero, "bad-txns-token-non-nft-amount-zero"},
+        {error::token_amount_bitfield_mismatch, "bad-txns-token-amount-bitfield-mismatch"},
+        {error::token_commitment_bitfield_mismatch, "bad-txns-token-commitment-bitfield-mismatch"},
+        {error::token_fungible_with_commitment, "bad-txns-token-fungible-with-commitment"},
+        {error::token_commitment_oversized, "bad-txns-token-commitment-oversized"},
+        {error::token_coinbase_has_tokens, "bad-txns-coinbase-has-tokens"},
+        {error::token_unparseable_output, "bad-txns-vout-tokenprefix"},
+        {error::token_unparseable_input, "bad-txns-vin-tokenprefix"},
+        {error::token_input_created_pre_activation, "bad-txns-vin-token-created-pre-activation"},
+        {error::token_inputs_missing_or_spent, "bad-txns-inputs-missingorspent"},
+        {error::token_duplicate_genesis, "bad-txns-token-dupe-genesis"},
+        {error::token_invalid_category, "bad-txns-token-invalid-category"},
+        {error::token_fungible_insufficient, "bad-txns-token-in-belowout"},
+        {error::token_nft_ex_nihilo, "bad-txns-token-nft-ex-nihilo"},
+        {error::token_amount_overflow, "bad-txns-token-amount-overflow"},
+        {error::token_pre_activation_input, "bad-txns-vin-tokenprefix-preactivation"},
+#endif
+    };
+    if (ec == error::old_version_block) {
+        return fmt::format("bad-version(0x{:08x})", version);
+    }
+    for (auto const& [value, reason] : reasons) {
+        // Compare categories as well as values: system errors can have the same
+        // numeric value as a consensus error.
+        if (ec == value) {
+            return std::string(reason);
+        }
+    }
+    return std::nullopt;
+}
+
+// The answer for a block the node holds already, by what it knows of it.
+[[nodiscard]]
+std::string_view duplicate_reason(blockchain::block_validity validity) {
+    switch (validity) {
+        case blockchain::block_validity::valid:
+            return "duplicate";
+        case blockchain::block_validity::invalid:
+            return "duplicate-invalid";
+        case blockchain::block_validity::unknown:
+            break;
+    }
+    return "duplicate-inconclusive";
+}
+
 // A proposal's answer, as BIP22 and BIP23 spell it. A refusal by the script
 // checks is "blk-bad-inputs" whatever the script error was, which is the one
 // reason BCHN gives a block for it.
