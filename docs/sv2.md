@@ -253,9 +253,10 @@ extension on:
   and `max_coinbase_size` as `U64`, then `min_tx_size` as `U32`, 36 bytes)
   follows each template's `SetNewPrevHash`, before any of its transaction
   data. They are the bounds of that template's height: its size limit, the
-  consensus transaction limit of 1,000,000 bytes for both transaction sizes,
-  and 65 bytes as the smallest transaction from the 2023 upgrade (Descartes),
-  100 before it.
+  consensus transaction limit of 1,000,000 bytes for both transaction sizes
+  capped at that size limit (for example 200,000 bytes on chipnet at its
+  one-minute ABLA floor), and 65 bytes as the smallest transaction from the
+  2023 upgrade (Descartes), 100 before it.
 - Each template's transactions follow its `NewTemplate`, `SetNewPrevHash` and
   `TemplateLimits` without a request, before the next `NewTemplate`. The first push on the
   connection is full: `RequestTransactionData.Transactions` pages (`0x03`:

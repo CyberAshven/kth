@@ -1201,8 +1201,8 @@ TEST_CASE("sv2 session sends TemplateLimits after each template to a client of B
         REQUIRE(job.limits);
         CHECK(job.limits->template_id == job.work.template_id);
         CHECK(job.limits->block_size_limit == value.size_limit);
-        CHECK(job.limits->max_tx_size == 1000000);
-        CHECK(job.limits->max_coinbase_size == 1000000);
+        CHECK(job.limits->max_tx_size == value.size_limit);
+        CHECK(job.limits->max_coinbase_size == value.size_limit);
         CHECK(job.limits->min_tx_size == (height >= mainnet_descartes_activation_height ? 65 : 100));
         // The next template has its own.
         auto const next = template_messages(session.set_template(value));
@@ -1219,6 +1219,26 @@ TEST_CASE("sv2 session sends TemplateLimits after each template to a client of B
     auto const job = template_messages(regtest.set_template(empty_template()));
     REQUIRE(job.limits);
     CHECK(job.limits->min_tx_size == 65);
+}
+
+TEST_CASE("sv2 TemplateLimits caps the transaction maxima at the block size limit", "[sv2 template_provider]") {
+    auto session = ready_session();
+    // Chipnet's one-minute ABLA floor is below the 1,000,000-byte consensus
+    // transaction limit; the mainnet floor is above it. Cover both sides.
+    for (auto const& [size_limit, expected] : std::vector<std::pair<uint64_t, uint64_t>>{
+            {200'000, 200'000},
+            {999'999, 999'999},
+            {1'000'000, 1'000'000},
+            {1'000'001, 1'000'000}}) {
+        CAPTURE(size_limit);
+        auto value = empty_template();
+        value.size_limit = size_limit;
+        auto const job = template_messages(session.set_template(value));
+        REQUIRE(job.limits);
+        CHECK(job.limits->block_size_limit == size_limit);
+        CHECK(job.limits->max_tx_size == expected);
+        CHECK(job.limits->max_coinbase_size == expected);
+    }
 }
 
 TEST_CASE("sv2 session takes the whole U24 payload once BCH large templates is granted", "[sv2 template_provider]") {

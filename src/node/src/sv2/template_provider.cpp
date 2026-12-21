@@ -209,7 +209,13 @@ data_chunk template_provider_session::limits_frame(uint64_t id,
     blockchain::mining_template const& value) const {
     auto const min_tx_size = domain::chain::chain_state::is_descartes_enabled(value.height, network_)
         ? min_transaction_size_descartes : min_transaction_size_euclid;
-    return frame(template_limits{id, value.size_limit, max_tx_size, max_coinbase_tx_size,
+    // TemplateLimits rule 3 rejects a transaction or coinbase maximum above
+    // the template's block size limit. That limit can be below the consensus
+    // transaction limit, as on chipnet (200,000 bytes at the one-minute ABLA
+    // floor), so advertise the effective bound.
+    auto const tx_limit = std::min(uint64_t{max_tx_size}, value.size_limit);
+    auto const coinbase_limit = std::min(uint64_t{max_coinbase_tx_size}, value.size_limit);
+    return frame(template_limits{id, value.size_limit, tx_limit, coinbase_limit,
         uint32_t(min_tx_size)});
 }
 
