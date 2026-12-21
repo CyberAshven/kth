@@ -105,6 +105,15 @@ full_node::full_node(configuration const& configuration)
     auto const shv_service = uint64_t(domain::message::version::service::node_shv);
     network_settings_.services = (network_settings_.services & ~shv_service)
         | (configuration.chain.mmr_index ? shv_service : 0);
+
+    // A pruning node does not hold the full chain and must not advertise
+    // NODE_NETWORK; it advertises NODE_NETWORK_LIMITED (BIP-159 / CHIP-2025-03
+    // 172,800-tick serving window) instead.
+    if (configuration.database.prune_keep_blocks != 0) {
+        auto const full = uint64_t(domain::message::version::service::node_network);
+        auto const limited = uint64_t(domain::message::version::service::node_network_limited);
+        network_settings_.services = (network_settings_.services & ~full) | limited;
+    }
     // The bloom filter service bit follows the setting: a wallet looks for
     // it before it loads a filter, and without it the node refuses one. A
     // build without the feature never sets it.
