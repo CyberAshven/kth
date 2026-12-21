@@ -18,6 +18,7 @@
 
 #include <asio/awaitable.hpp>
 
+#include <kth/domain/constants.hpp>
 #include <kth/node/define.hpp>
 #include <kth/rpc/v1/node.pb.h>
 
@@ -41,6 +42,8 @@ enum class status_code {
     unavailable,
     aborted,
     internal,
+    already_exists,
+    failed_precondition,
 };
 
 /// A failed call, carried as data. Maps one to one onto the grpc::StatusCode of
@@ -66,11 +69,16 @@ struct handlers {
     handler<::kth::rpc::v1::GetChainInfoRequest, ::kth::rpc::v1::GetChainInfoResponse> get_chain_info;
     handler<::kth::rpc::v1::GetBlockRequest, ::kth::rpc::v1::GetBlockResponse> get_block;
     handler<::kth::rpc::v1::GetTransactionRequest, ::kth::rpc::v1::GetTransactionResponse> get_transaction;
+    handler<::kth::rpc::v1::SubmitTransactionRequest, ::kth::rpc::v1::SubmitTransactionResponse> submit_transaction;
+    handler<::kth::rpc::v1::GetBlockTemplateRequest, ::kth::rpc::v1::GetBlockTemplateResponse> get_block_template;
+    handler<::kth::rpc::v1::GetBlockTemplateLightRequest, ::kth::rpc::v1::GetBlockTemplateLightResponse> get_block_template_light;
+    handler<::kth::rpc::v1::SubmitBlockRequest, ::kth::rpc::v1::SubmitBlockResponse> submit_block;
+    handler<::kth::rpc::v1::SubmitBlockLightRequest, ::kth::rpc::v1::SubmitBlockResponse> submit_block_light;
 };
 
 struct KND_API transport_options {
     /// Must be a loopback IP literal: the transport is plaintext, so it refuses to
-    /// listen anywhere else rather than expose reads (and credentials) on a network.
+    /// listen anywhere else rather than expose the API (and credentials) on a network.
     std::string bind{"127.0.0.1"};
     /// 0 asks the OS for a free port; see transport::port().
     uint16_t port{8332};
@@ -80,8 +88,12 @@ struct KND_API transport_options {
     std::string password;
     /// Calls being served at once; the next one is refused with RESOURCE_EXHAUSTED.
     size_t max_in_flight{16};
-    /// Largest request message accepted (requests here are a 32-byte hash).
-    size_t max_request_bytes{4096};
+    /// Largest request message accepted: the largest message a peer may send
+    /// (max_payload_size, and so the largest block one can relay), for
+    /// SubmitBlock, plus room for the message around it. A bigger one is
+    /// RESOURCE_EXHAUSTED. The node raises it on networks whose peers may send
+    /// larger blocks (get_max_payload_size).
+    size_t max_request_bytes{max_payload_size + 4096};
     /// Largest response message sent; a bigger answer is RESOURCE_EXHAUSTED.
     size_t max_response_bytes{64u * 1024u * 1024u};
     /// On stop(), how long running calls may finish before they are cancelled.

@@ -79,6 +79,36 @@ public:
         return call<v1::GetTransactionResponse>(&v1::NodeService::Stub::GetTransaction, request);
     }
 
+    reply<v1::SubmitTransactionResponse> submit(std::string const& raw_transaction) const {
+        v1::SubmitTransactionRequest request;
+        request.set_raw_transaction(raw_transaction);
+        return call<v1::SubmitTransactionResponse>(&v1::NodeService::Stub::SubmitTransaction, request);
+    }
+
+    reply<v1::GetBlockTemplateResponse> block_template() const {
+        return call<v1::GetBlockTemplateResponse>(&v1::NodeService::Stub::GetBlockTemplate,
+            v1::GetBlockTemplateRequest{});
+    }
+
+    reply<v1::GetBlockTemplateLightResponse> block_template_light() const {
+        return call<v1::GetBlockTemplateLightResponse>(&v1::NodeService::Stub::GetBlockTemplateLight,
+            v1::GetBlockTemplateLightRequest{});
+    }
+
+    reply<v1::SubmitBlockResponse> submit_block(std::string const& raw_block) const {
+        v1::SubmitBlockRequest request;
+        request.set_raw_block(raw_block);
+        return call<v1::SubmitBlockResponse>(&v1::NodeService::Stub::SubmitBlock, request);
+    }
+
+    reply<v1::SubmitBlockResponse> submit_block_light(std::string const& raw_block,
+        std::string const& job_id) const {
+        v1::SubmitBlockLightRequest request;
+        request.set_raw_block(raw_block);
+        request.set_job_id(job_id);
+        return call<v1::SubmitBlockResponse>(&v1::NodeService::Stub::SubmitBlockLight, request);
+    }
+
     v1::NodeService::Stub& stub() const { return *stub_; }
 
 private:

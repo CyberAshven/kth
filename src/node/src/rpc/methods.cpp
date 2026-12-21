@@ -50,8 +50,10 @@
 #include <kth/node/rpc/json.hpp>
 #include <kth/infrastructure/path.hpp>
 #include <kth/node/rpc/mining.hpp>
+#include <kth/node/rpc/mining_work.hpp>
 #include <kth/node/rpc/query.hpp>
 #include <kth/node/rpc/tx_refusal.hpp>
+#include <kth/node/rpc/tx_submission.hpp>
 #include <kth/node/p2p_node.hpp>
 
 namespace kth::node::rpc {
@@ -61,16 +63,9 @@ namespace {
 std::expected<chain_progress, rpc_error> progress_for(
     blockchain::block_chain const& chain, hash_digest const& hash, size_t height,
     blockchain::block_chain::chain_view_ptr const& captured = {}) {
-    auto const progress = chain.get_block_progress(hash, captured ? captured : chain.chain_view());
-    if (!progress) return kth::fail(from_code(progress.error()));
-    if (height == progress->height) {
-        return chain_progress{progress->ticks, progress->target_time, progress->next_target_time};
-    }
-    if (height == progress->height + 1) {
-        return chain_progress{progress->ticks + progress->next_target_time,
-            progress->next_target_time, progress->next_target_time};
-    }
-    return kth::fail(make_error(error_code::internal_error, "block progress height mismatch"));
+    auto const progress = block_progress_at(chain, hash, height, captured);
+    if (!progress) return kth::fail(make_error(error_code::internal_error, progress.error()));
+    return *progress;
 }
 #endif
 
@@ -290,23 +285,11 @@ get_block_count(method_context& ctx, request const& /*req*/) {
 // C-API counterpart: kth_chain_async_fetch_mining_template (see docs/json-rpc.md).
 ::asio::awaitable<std::expected<std::string, rpc_error>>
 get_block_template_light(method_context& ctx, request const& /*req*/) {
-    auto const tmpl = co_await ctx.chain.fetch_mining_template(
-        blockchain::default_coinbase_reserve_size);
-    if ( ! tmpl) {
-        co_return kth::fail(from_code(tmpl.error()));
+    auto const light = co_await fetch_light_block_work(ctx.chain, ctx.jobs);
+    if ( ! light) {
+        co_return kth::fail(make_error(error_code::internal_error, light.error().reason));
     }
-
-    auto const job_id = ctx.jobs.add(tmpl->selection.txs);
-#if defined(KTH_CURRENCY_BCH)
-    // The template's parent fixes its branch even if the active tip changes.
-    auto const progress = progress_for(ctx.chain, tmpl->previous_block_hash, tmpl->height);
-    if (!progress) {
-        co_return std::unexpected(progress.error());
-    }
-    co_return render_mining_template(*tmpl, job_id, *progress);
-#else
-    co_return render_mining_template(*tmpl, job_id);
-#endif
+    co_return render_mining_template(light->work.tmpl, light->job_id, light->work.progress);
 }
 
 // BIP22 long polling: hold a getblocktemplate whose longpollid names `watched`
@@ -424,19 +407,11 @@ get_block_template(method_context& ctx, request const& req) {
         }
     }
 
-    auto const tmpl = co_await ctx.chain.fetch_mining_template(
-        blockchain::default_coinbase_reserve_size, std::nullopt, held_generation);
-    if ( ! tmpl) {
-        co_return kth::fail(from_code(tmpl.error()));
+    auto const work = co_await fetch_block_work(ctx.chain, held_generation);
+    if ( ! work) {
+        co_return kth::fail(make_error(error_code::internal_error, work.error().reason));
     }
-
-#if defined(KTH_CURRENCY_BCH)
-    auto const progress = progress_for(ctx.chain, tmpl->previous_block_hash, tmpl->height);
-    if (!progress) co_return kth::fail(progress.error());
-    co_return render_block_template(*tmpl, *progress);
-#else
-    co_return render_block_template(*tmpl);
-#endif
+    co_return render_block_template(work->tmpl, work->progress);
 }
 
 // getmininginfo -> height, difficulty, mempool size, and network.
@@ -465,149 +440,21 @@ get_mining_info(method_context& ctx, request const& /*req*/) {
 #endif
 }
 
-[[nodiscard]]
-std::expected<domain::message::block, rpc_error> parse_submitted_block(std::string_view hexdata) {
-    auto const raw = decode_base16(hexdata);
-    if ( ! raw) {
-        return kth::fail(make_error(error_code::deserialization_error,
-            "hexdata is not valid hex"));
-    }
-
-    byte_reader reader(*raw);
-    auto block = domain::message::block::from_data(reader, 0u);
-    if ( ! block || reader.remaining_size() != 0) {
-        return kth::fail(make_error(error_code::deserialization_error,
-            "hexdata is not a decodable block"));
-    }
-    if (block->transactions().empty() || ! block->transactions().front().is_coinbase()) {
-        return kth::fail(make_error(error_code::deserialization_error,
-            "block does not start with a coinbase"));
-    }
-    return std::move(*block);
-}
-
-// Translate only information supplied by admission. Some KTH codes combine
-// multiple BCHN rejection reasons; those cannot be reconstructed at the RPC
-// boundary and use BIP22's generic "rejected" instead of a KTH diagnostic.
-[[nodiscard]]
-std::optional<std::string> bip22_reject_reason(code const& ec, uint32_t version) {
-    static constexpr std::pair<error::error_code_t, std::string_view> reasons[]{
-        {error::invalid_proof_of_work, "high-hash"},
-        {error::futuristic_timestamp, "time-too-new"},
-        {error::checkpoints_failed, "bad-fork-prior-to-checkpoint"},
-        {error::incorrect_proof_of_work, "bad-diffbits"},
-        {error::timestamp_too_early, "time-too-old"},
-        {error::orphan_block, "prev-blk-not-found"},
-        {error::store_block_missing_parent, "prev-blk-not-found"},
-        {error::invalid_previous_block, "bad-prevblk"},
-        {error::block_size_limit, "bad-blk-length"},
-        {error::empty_block, "bad-cb-missing"},
-        {error::first_not_coinbase, "bad-cb-missing"},
-        {error::extra_coinbases, "bad-tx-coinbase"},
-        {error::internal_duplicate, "bad-txns-duplicate"},
-        {error::block_internal_double_spend, "bad-txns-inputs-missingorspent"},
-        {error::merkle_mismatch, "bad-txnmrklroot"},
-        {error::block_non_final, "bad-txns-nonfinal"},
-        {error::coinbase_height_mismatch, "bad-cb-height"},
-        {error::coinbase_value_limit, "bad-cb-amount"},
-        {error::previous_output_null, "bad-txns-prevout-null"},
-        {error::invalid_coinbase_script_size, "bad-cb-length"},
-        {error::coinbase_transaction, "bad-tx-coinbase"},
-        {error::transaction_internal_double_spend, "bad-txns-inputs-duplicate"},
-        {error::transaction_size_limit, "bad-txns-oversize"},
-        {error::transaction_non_final, "bad-txns-nonfinal"},
-        {error::unspent_duplicate, "bad-txns-BIP30"},
-        {error::missing_previous_output, "bad-txns-inputs-missingorspent"},
-        {error::double_spend, "bad-txns-inputs-missingorspent"},
-        {error::coinbase_maturity, "bad-txns-premature-spend-of-coinbase"},
-        {error::spend_exceeds_value, "bad-txns-in-belowout"},
-        {error::sequence_locked, "bad-txns-nonfinal"},
-        {error::invalid_tx_version, "bad-txns-version"},
-        {error::transaction_version_out_of_range, "bad-txns-version"},
-        {error::empty_transaction, "rejected"},
-        {error::spend_overflow, "rejected"},
-        {error::premature_validation, "rejected"},
-        {error::finalized_header_violation, "rejected"},
-#if defined(KTH_CURRENCY_BCH)
-        {error::non_canonical_ordered, "tx-ordering"},
-        {error::invalid_bitfield, "bad-txns-token-bad-bitfield"},
-        {error::token_amount_negative, "bad-txns-token-amount-negative"},
-        {error::token_fungible_only_amount_zero, "bad-txns-token-non-nft-amount-zero"},
-        {error::token_amount_bitfield_mismatch, "bad-txns-token-amount-bitfield-mismatch"},
-        {error::token_commitment_bitfield_mismatch, "bad-txns-token-commitment-bitfield-mismatch"},
-        {error::token_fungible_with_commitment, "bad-txns-token-fungible-with-commitment"},
-        {error::token_commitment_oversized, "bad-txns-token-commitment-oversized"},
-        {error::token_coinbase_has_tokens, "bad-txns-coinbase-has-tokens"},
-        {error::token_unparseable_output, "bad-txns-vout-tokenprefix"},
-        {error::token_unparseable_input, "bad-txns-vin-tokenprefix"},
-        {error::token_input_created_pre_activation, "bad-txns-vin-token-created-pre-activation"},
-        {error::token_inputs_missing_or_spent, "bad-txns-inputs-missingorspent"},
-        {error::token_duplicate_genesis, "bad-txns-token-dupe-genesis"},
-        {error::token_invalid_category, "bad-txns-token-invalid-category"},
-        {error::token_fungible_insufficient, "bad-txns-token-in-belowout"},
-        {error::token_nft_ex_nihilo, "bad-txns-token-nft-ex-nihilo"},
-        {error::token_amount_overflow, "bad-txns-token-amount-overflow"},
-        {error::token_pre_activation_input, "bad-txns-vin-tokenprefix-preactivation"},
-#endif
-    };
-    if (ec == error::old_version_block) {
-        return fmt::format("bad-version(0x{:08x})", version);
-    }
-    for (auto const& [value, reason] : reasons) {
-        // Compare categories as well as values: system errors can have the same
-        // numeric value as a consensus error.
-        if (ec == value) {
-            return std::string(reason);
-        }
-    }
-    return std::nullopt;
-}
-
-// The answer for a block the node holds already, by what it knows of it.
-[[nodiscard]]
-std::string_view duplicate_reason(blockchain::block_validity validity) {
-    switch (validity) {
-        case blockchain::block_validity::valid:
-            return "duplicate";
-        case blockchain::block_validity::invalid:
-            return "duplicate-invalid";
-        case blockchain::block_validity::unknown:
-            break;
-    }
-    return "duplicate-inconclusive";
-}
-
-// Full and light RPC submissions share the complete admission response.
+// Full and light RPC submissions share the complete admission response: null
+// when the block was accepted, BIP22's result string otherwise.
 [[nodiscard]]
 std::expected<std::string, rpc_error> render_block_submission(
-    blockchain::block_submission_result const& result, uint32_t version) {
-    auto const ec = result.error;
-    if (ec == error::service_stopped) {
-        return kth::fail(make_error(error_code::in_warmup, ec.message()));
-    }
-    if (ec == error::operation_failed || ec == error::file_system || ec == error::unknown) {
-        return kth::fail(make_error(error_code::verify_error, ec.message()));
-    }
-    if (result.duplicate) {
-        writer w;
-        w.value(duplicate_reason(result.validity));
-        return w.str();
+        std::expected<block_outcome, block_submit_failure> const& submitted) {
+    if ( ! submitted) {
+        auto const& failed = submitted.error();
+        return kth::fail(make_error(failed.kind == block_submit_error::stopping
+            ? error_code::in_warmup : error_code::verify_error, failed.reason));
     }
     writer w;
-    if (ec == error::insufficient_work || ec == error::stale_chain) {
-        w.value("inconclusive");
-    } else if ( ! ec) {
-        if (result.validity == blockchain::block_validity::valid) {
-            w.value_null();
-        } else {
-            w.value(result.validity == blockchain::block_validity::invalid ? "rejected" : "inconclusive");
-        }
-    } else if (auto reason = bip22_reject_reason(ec, version)) {
-        w.value(*reason);
-    } else if (result.validity == blockchain::block_validity::invalid) {
-        w.value("rejected");
+    if (submitted->verdict == block_verdict::accepted) {
+        w.value_null();
     } else {
-        return kth::fail(make_error(error_code::verify_error, ec.message()));
+        w.value(submitted->reason);
     }
     return w.str();
 }
@@ -680,13 +527,19 @@ submit_block(method_context& ctx, request const& req) {
             "submitblock requires [hexdata] or [hexdata, dummy]"));
     }
 
-    auto decoded = parse_submitted_block(args[0]);
+    auto const raw = decode_base16(args[0]);
+    if ( ! raw) {
+        co_return kth::fail(make_error(error_code::deserialization_error,
+            "hexdata is not valid hex"));
+    }
+    auto decoded = decode_block(*raw);
     if ( ! decoded) {
-        co_return kth::fail(decoded.error());
+        co_return kth::fail(make_error(error_code::deserialization_error,
+            decoded.error() == block_decode_error::undecodable
+                ? "hexdata is not a decodable block" : "block does not start with a coinbase"));
     }
     auto const block = std::make_shared<domain::message::block>(std::move(*decoded));
-    auto const result = co_await ctx.chain.submit_block(block);
-    co_return render_block_submission(result, block->header().version());
+    co_return render_block_submission(co_await submit_mined_block(ctx.chain, block));
 }
 
 // submitblocklight -> reconstruct the full block from the miner's solved header +
@@ -708,24 +561,20 @@ submit_block_light(method_context& ctx, request const& req) {
     }
 
     // The submitted block carries the solved header and just the coinbase.
-    byte_reader reader(*raw);
-    auto header_and_coinbase = domain::message::block::from_data(reader, 0u);
-    if ( ! header_and_coinbase || header_and_coinbase->transactions().empty()) {
+    auto const solved = decode_light_block(*raw);
+    if ( ! solved) {
         co_return kth::fail(make_error(error_code::invalid_params,
             "hexdata is not a decodable block with a coinbase"));
     }
 
-    auto const job = ctx.jobs.get(args[1]);
-    if ( ! job) {
+    // Reassemble (coinbase followed by the cached selection) and submit.
+    auto assembled = assemble_light_block(*solved, ctx.jobs, args[1]);
+    if ( ! assembled) {
         co_return kth::fail(make_error(error_code::invalid_params,
             "job_id not found or expired"));
     }
-
-    // Reassemble (coinbase followed by the cached selection) and submit.
-    auto const block = std::make_shared<domain::message::block>(mining::assemble_block(
-        header_and_coinbase->header(), header_and_coinbase->transactions().front(), *job));
-    auto const result = co_await ctx.chain.submit_block(block);
-    co_return render_block_submission(result, block->header().version());
+    auto const block = std::make_shared<domain::message::block>(std::move(*assembled));
+    co_return render_block_submission(co_await submit_mined_block(ctx.chain, block));
 }
 
 // ---- blockchain query methods --------------------------------------------
@@ -1516,69 +1365,6 @@ get_block_header(method_context& ctx, request const& req) {
 
 }
 
-// The output `outpoint` names in the confirmed UTXO set at height `tip`, or
-// none when it is not there. "Not resolved" means only that the active versions
-// cannot answer: the older ones are asked with a request of one, and only their
-// miss is absence.
-std::expected<std::optional<blockchain::block_chain::output_info>, rpc_error>
-confirmed_unspent(method_context& ctx, domain::chain::output_point const& outpoint, size_t tip) {
-    auto const unreadable = [] {
-        return kth::fail(make_error(error_code::internal_error,
-            "the UTXO store could not be read"));
-    };
-    auto utxo = ctx.chain.get_utxo(outpoint, tip);
-    if (utxo) {
-        return std::optional{std::move(*utxo)};
-    }
-    if (utxo.error() != database::result_code::not_resolved) {
-        return unreadable();
-    }
-    auto const height = database::to_store_height(tip);
-    if ( ! height) {
-        return kth::fail(make_error(error_code::internal_error,
-            "tip height does not fit the UTXO store"));
-    }
-    auto const& txid = outpoint.hash();
-    std::array<utxoz::lookup_request, 1> const own{utxoz::lookup_request{
-        utxoz::make_outpoint(std::span<uint8_t const, 32>{txid.data(), 32}, outpoint.index()),
-        *height}};
-    auto const resolved = ctx.chain.utxo_resolve(own);
-    if ( ! resolved) {
-        return unreadable();
-    }
-    auto const it = resolved->found.find(own[0].key);
-    if (it == resolved->found.end()) {
-        return std::optional<blockchain::block_chain::output_info>{};
-    }
-    return std::optional{blockchain::block_chain::output_info{
-        it->second.output(), it->second.height(),
-        it->second.median_time_past(), it->second.coinbase()}};
-}
-
-// Whether a block already holds `tx`, as far as the UTXO set can say: one of
-// its outputs is still unspent there. Once every output is spent the set no
-// longer knows the transaction, and it reads as one with missing inputs.
-std::expected<bool, rpc_error> confirmed_with_unspent_output(
-        method_context& ctx, domain::chain::transaction const& tx) {
-    auto const view = ctx.chain.chain_view();
-    if ( ! view || ! view->state) {
-        return kth::fail(make_error(error_code::internal_error,
-            "chain state unavailable"));
-    }
-    auto const hash = tx.hash();
-    for (size_t index = 0; index < tx.outputs().size(); ++index) {
-        auto const utxo = confirmed_unspent(ctx,
-            domain::chain::output_point{hash, uint32_t(index)}, view->connected_tip_height);
-        if ( ! utxo) {
-            return kth::fail(utxo.error());
-        }
-        if (*utxo) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // sendrawtransaction <hexstring> -> the txid once the mempool holds the
 // transaction, also when it already did. A refusal carries the code a
 // broadcaster acts on: -27 when a block already holds it, -25 when its inputs
@@ -1598,49 +1384,36 @@ send_raw_transaction(method_context& ctx, request const& req) {
     if ( ! raw) {
         co_return undecodable();
     }
-    byte_reader reader(*raw);
-    auto tx = domain::chain::transaction::from_data(reader, /*wire*/ true);
-    if ( ! tx || ! reader.is_exhausted()) {
+    auto tx = decode_transaction(*raw);
+    if ( ! tx) {
         co_return undecodable();
     }
 
-    writer txid;
-    txid.value(encode_hash(tx->hash()));
     auto const pooled = std::make_shared<domain::message::transaction>(std::move(*tx));
-    auto const ec = co_await ctx.chain.submit_transaction(pooled);
-    if ( ! ec) {
+    auto const submitted = co_await submit_transaction(ctx.chain, pooled);
+    if (submitted) {
+        writer txid;
+        txid.value(encode_hash(pooled->hash()));
         co_return txid.str();
     }
 
-    auto const refusal = classify_refusal(ec);
-    if (refusal == tx_refusal::unanswered) {
-        co_return kth::fail(make_error(error_code::internal_error, ec.message()));
+    auto const& failure = submitted.error();
+    switch (failure.kind) {
+        case tx_submit_error::unanswered:
+        case tx_submit_error::chain_unreadable:
+            break;
+        case tx_submit_error::pool_conflict:
+            co_return kth::fail(make_error(error_code::verify_rejected,
+                "txn-mempool-conflict (code 18)"));
+        case tx_submit_error::in_chain:
+            co_return kth::fail(make_error(error_code::verify_already_in_chain,
+                "transaction already in block chain"));
+        case tx_submit_error::missing_inputs:
+            co_return kth::fail(make_error(error_code::verify_error, "Missing inputs"));
+        case tx_submit_error::rejected:
+            co_return kth::fail(make_error(error_code::verify_rejected, failure.reason));
     }
-    // Admission reports a pooled transaction sent again as a conflict with its
-    // own spends.
-    if (refusal == tx_refusal::already_pooled ||
-        (refusal == tx_refusal::pool_conflict && ctx.chain.mempool_ref().contains(pooled->hash()))) {
-        co_return txid.str();
-    }
-    if (refusal == tx_refusal::pool_conflict) {
-        co_return kth::fail(make_error(error_code::verify_rejected,
-            "txn-mempool-conflict (code 18)"));
-    }
-    // A confirmed transaction is refused for what it is now: its inputs are
-    // spent, by itself, or it is a coinbase. Whatever the refusal, a block
-    // that holds it is the answer.
-    auto const confirmed = confirmed_with_unspent_output(ctx, *pooled);
-    if ( ! confirmed) {
-        co_return kth::fail(confirmed.error());
-    }
-    if (*confirmed) {
-        co_return kth::fail(make_error(error_code::verify_already_in_chain,
-            "transaction already in block chain"));
-    }
-    if (refusal == tx_refusal::missing_inputs) {
-        co_return kth::fail(make_error(error_code::verify_error, "Missing inputs"));
-    }
-    co_return kth::fail(make_error(error_code::verify_rejected, ec.message()));
+    co_return kth::fail(make_error(error_code::internal_error, failure.reason));
 }
 
 // testmempoolaccept [rawtx] (allowhighfees) -> whether the mempool would admit
@@ -1957,9 +1730,9 @@ get_tx_out(method_context& ctx, request const& req) {
 
     // The confirmed UTXO set at the connected tip.
     auto const tip = view->connected_tip_height;
-    auto const utxo = confirmed_unspent(ctx, outpoint, tip);
+    auto const utxo = confirmed_unspent(ctx.chain, outpoint, tip);
     if ( ! utxo) {
-        co_return kth::fail(utxo.error());
+        co_return kth::fail(make_error(error_code::internal_error, utxo.error()));
     }
     if ( ! *utxo) {
         co_return none.str();

@@ -183,6 +183,12 @@ if(KTH_BROWSER_NODE)
   list(APPEND kth_sources_just_legacy src/header_sync.cpp)
 endif()
 
+# Transaction submission and mining work, shared by every RPC backend that
+# offers them. Never for WebAssembly.
+if((KTH_WITH_RPC OR KTH_WITH_GRPC OR KTH_WITH_CAPNPROTO_RPC) AND NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+  list(APPEND kth_sources_just_legacy src/rpc/tx_submission.cpp src/rpc/mining_work.cpp)
+endif()
+
 # Optional JSON-RPC server (llhttp transport). Compiled only when KTH_WITH_RPC is
 # set (conan option rpc=jsonrpc) and never for WebAssembly.
 if(KTH_WITH_RPC AND NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
@@ -317,6 +323,11 @@ set(kth_headers
   include/kth/node/rpc/chain_progress.hpp
   include/kth/node/rpc/tx_refusal.hpp
   include/kth/node/rpc/server.hpp
+
+  # Transaction submission and mining work, shared by every RPC backend that
+  # offers them.
+  include/kth/node/rpc/tx_submission.hpp
+  include/kth/node/rpc/mining_work.hpp
 
   # Optional gRPC server (compiled only when KTH_WITH_GRPC is set).
   include/kth/node/grpc_rpc/transport.hpp
@@ -586,6 +597,11 @@ if (ENABLE_TEST AND NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
           test/shv.cpp
           test/shv_transport.cpp
           test/shv_chain.cpp)
+
+  # The mining work every RPC backend shares, tested once whichever is built.
+  if((KTH_WITH_RPC OR KTH_WITH_GRPC OR KTH_WITH_CAPNPROTO_RPC) AND NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+    target_sources(kth_node_test PRIVATE test/rpc_mining_work.cpp)
+  endif()
 
   # JSON-RPC unit tests build only when the server is compiled in.
   if(KTH_WITH_RPC AND NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
