@@ -82,8 +82,12 @@ its parent directory must exist. A key is written to a temporary file beside
 it, `<key>.tmp.<process id>.<random>`, flushed to disk and only then given its
 name, so a write that fails or is interrupted never leaves a short key behind.
 A start that is killed before it removes the temporary file leaves it, with the
-whole key in it; the next start removes it, unless the process that wrote it
-still runs.
+whole key in it; the next start removes it. A start holds a lock on its
+temporary file until it has removed it, and a locked or empty one is left
+alone. Process ids are not compared: containers that share the directory each
+number their own processes. The directory of the keys therefore needs a file
+system with `flock`: a start that cannot lock its temporary file removes it
+before writing a byte and stops with `cannot lock <temporary>: <error>`.
 
 An existing key file must hold exactly one valid secret key, be a regular file,
 belong to the node's user and have no group or other permissions. The file
@@ -153,18 +157,26 @@ The steps:
    opens no database. The certificate is valid from an hour before that
    machine's clock for `sv2.certificate_validity_seconds`. It never replaces an
    existing file, and relative paths are taken from `db.directory` as on the
-   node.
+   node. A key that is not a valid public key is refused before anything is
+   read or written. The option is taken from the command line only, never from
+   a settings file. When the certificate is written but its directory cannot
+   be flushed, the error says that the file is in place. Run again once the
+   disk is fixed: it keeps a file already there that is a certificate for the
+   same static key, signed by the same authority and valid at that moment, and
+   flushes its directory; any other file there is refused and left as it is.
 3. Copy the certificate to `sv2.certificate_file` on the node and start it.
 
 Once a certificate is there, a missing static key file is not created again,
 since a new key could not match it. On every start the signature, the version,
 the validity window and the static key are checked before the chain starts,
 and the log gives the static public key and the end of the certificate. Each
-handshake then checks only the validity window. Once less than half of the
-window is left, or at start-up when it already is, the log warns and names the
-static key to sign again. When the certificate ends while the node runs, every
-handshake is refused, and the log says so once; put a renewed one in place and
-restart before then.
+handshake then checks only the validity window, when its first message arrives
+and again before its answer is sent. Once less than half of the window is
+left, or at start-up when it already is, the log warns and names the static
+key to sign again. When the certificate ends while the node runs, every
+handshake is refused, and the log says so once, within a minute of the system
+clock passing the end, even when that clock is set forward; put a renewed one
+in place and restart before then.
 
 ### Start-up checks
 
@@ -432,16 +444,18 @@ this node:
 | | `share-limit` | This job's share history is full; fresh work replaces it. A block is still taken. |
 
 Malformed frames, invalid hash rates (NaN, infinity, negative values or negative
-zero), and server-only messages close the connection. Custom jobs, pool
-failover and Stratum V1 are separate features.
+zero), and server-only messages close the connection. Downstream custom jobs
+and Stratum V1 are separate features.
 
 ## Job Declaration
 
 Job Declaration is off by default (`sv2.jd.enabled=false`). Enabling it requires
-the listener, Mining Protocol and its valid solo payout address, both upstream
-addresses and pinned Noise authority keys and a user identity. `sv2.jd.mode`
-defaults to `coinbase-only`, which sends the pool a merkle path instead of the
-transaction list, so no SV2 message limit bounds the template. Invalid enabled
+the listener, Mining Protocol and its valid solo payout address, and at least
+one configured upstream. Each upstream has Mining and JDS addresses, pinned
+Noise authority keys, a user identity and a mode. The single-pool
+`sv2.jd.mode` defaults to `coinbase-only`, which sends the pool a merkle path
+instead of the transaction list, so no SV2 message limit bounds the template;
+each `sv2.jd.upstream` entry names its mode. Invalid enabled
 settings stop startup before the chain or listener starts.
 Dormant JD settings are ignored when JD is disabled. The solo fallback pays
 `sv2.mining.address`.
@@ -462,6 +476,29 @@ sv2.jd.mode                        = full-template
 sv2.jd.response_timeout_seconds    = 10
 ```
 
+Those single-pool settings remain supported as a one-entry priority list. To
+configure several pools, use `sv2.jd.upstream` instead. Each quoted entry has
+exactly six nonempty fields, in this order:
+
+```text
+mining-address|mining-authority-key|jds-address|jds-authority-key|user-identity|mode
+```
+
+For example, replace the key placeholders with the pools' public keys:
+
+```ini
+sv2.jd.upstream = "pool.example:3333|<pool-key>|jds.example:3334|<jds-key>|account.worker|full-template"
+sv2.jd.upstream = "backup.example:4444|<backup-key>|backup-jds.example:4445|<backup-jds-key>|backup.worker|coinbase-only"
+```
+
+The first entry typed has the highest priority; entries are never sorted by
+address. A quoted array of entries is also accepted. On the command line,
+repeat `--sv2.jd.upstream` in priority order; an explicit command-line list
+replaces the file's list. A list cannot be combined with any of the six legacy
+single-pool fields or the verify node settings. A list identity cannot contain
+`|`; the legacy identity setting still accepts it. No explicit solo entry is
+needed: the local solo payout is always the final fallback.
+
 Addresses are `host:port` or `[IPv6]:port`, with an explicit port from 1 to
 65535. DNS labels are at most 63 bytes and the whole hostname at most 253;
 URLs, paths, credentials and whitespace are refused. Identities are 1 to 255
@@ -470,6 +507,37 @@ Authority keys use the same Base58Check encoding described above.
 Each upstream always uses Noise, including when the local listener explicitly
 uses plaintext. A different signing authority, a certificate outside its
 validity window or an unauthenticated frame ends that attempt.
+
+Both upstream connections of every entry leave the node the way its peer
+connections do. With
+[`net.proxy`](outbound-tor.md) set, each is opened through that SOCKS5 proxy:
+the hostname goes to the proxy unresolved, `net.proxy_randomize` gives each
+connection its own credentials, and a proxy failure fails the attempt, with no
+direct connection in its place. An upstream can then be a Tor v3 onion address:
+
+```ini
+net.proxy             = 127.0.0.1:9050
+sv2.jd.mining_address = <56 base32 characters>.onion:3333
+```
+
+With [`net.i2psam`](i2p.md) set, an upstream can be an I2P address. It is
+written with port 0, as an I2P peer is, because SAM 3.1 has no ports:
+
+```ini
+net.i2psam            = 127.0.0.1:7656
+sv2.jd.mining_address = <52 base32 characters>.b32.i2p:0
+```
+
+I2P upstreams are opened through a SAM session of their own. Its destination is
+made for that session, kept nowhere, and accepts nothing, so it is not the
+address the node's I2P peers see. I2P addresses go to the bridge and never to
+the proxy. An onion address without `net.proxy`, an I2P address without
+`net.i2psam`, an I2P address with a nonzero port, an address that is not a
+valid Tor v3 or `.b32.i2p` address, and any other address with port 0 stop
+startup. Every entry of an `sv2.jd.upstream` list is checked this way, whether
+or not it is ever dialed. Opening the stream may take up to 20 seconds through
+the proxy and 90 seconds through I2P, on top of
+`sv2.jd.response_timeout_seconds`.
 
 Both upstream `SetupConnection` messages identify the node (specification
 section 3.6.1): `vendor` is `Knuth` followed by the node's version, for example
@@ -666,8 +734,9 @@ no fallback, and the tip is declared again after the wait. Every other code
 on those two messages is a refusal.
 
 `sv2.jd.verify_address` and `sv2.jd.verify_authority_public_key`, set
-together or not at all, name a second node of the pool, one that did not
-issue the tokens, pinned like the other two. With them set, the node opens a
+together or not at all (single-pool settings only), name a second node of the
+pool, one that did not issue the tokens, pinned like the other two. With them
+set, the node opens a
 third connection: a Coinbase-Only Job Declaration `SetupConnection` (no
 `DECLARE_TX_DATA`), then `RequestExtensions` for Requested Payout Outputs,
 which that node must grant, and BCH large templates, which it may. Declarations
@@ -756,18 +825,117 @@ to the solo payout, and logs why, when the JDS does not answer
 `sv2.jd.response_timeout_seconds`, the JDS sends `DeclareMiningJob.Error` or
 any `RequestPayoutOutputs.Error` other than `stale-payout-outputs`, the pool
 refuses `SetCustomMiningJob`, the pool refuses a share on an accepted job, or
-either connection drops. `stale-share` for a share on the accepted job is not
-such a refusal by itself: the pool has dropped that job, the share is lost,
-and the node declares the tip again. Nine such answers in a row, with no share
-accepted in between, are a refusal. Negotiation silence closes only the Job Declaration
-socket and opens one connection that does not negotiate. It is not one of
-these fallbacks when that connection comes up. The next job after the pool
-coinbase was in use pays `sv2.mining.address`. A
-payout refusal that arrives before that coinbase was published does not emit
-another downstream job; miners already on the solo payout keep it. Setup and
-extended-channel refusals include the upstream's error code in the fallback
-log, bounded in length and restricted to printable ASCII. The only reconnect
-is that one Job Declaration connection. This node does not try another pool.
+either connection drops. The next job after the pool coinbase was in use pays
+`sv2.mining.address`. A payout refusal that arrives before that coinbase was
+published does not emit another downstream job; miners already on the solo
+payout keep it. Setup and extended-channel refusals include the upstream's
+error code in the fallback log, bounded in length and restricted to printable
+ASCII. With a single configured upstream, `stale-share` for a share on the
+accepted job is not such a refusal by itself: the pool has dropped that job,
+the share is lost, and the node declares the tip again. Nine such answers in
+a row, with no share accepted in between, are a refusal.
+
+Negotiation silence closes only the Job Declaration socket and opens one
+connection that does not negotiate. It is not one of these fallbacks when
+that connection comes up. In `full-template` mode `0x4C54` is required, so
+silence ends the attempt instead.
+
+### Failover and recovery
+
+Only one upstream supplies the payout at a time. Knuth first connects the
+highest-priority eligible entry. A failed attempt immediately gives way to
+the next eligible entry; solo work continues while that entry connects and
+declares the local template. If every entry is unavailable, miners keep the
+solo payout while retry deadlines expire.
+
+Connection failures, dropped connections, token or message response timeouts,
+`DeclareMiningJob.Error` and `SetCustomMiningJob.Error` demote an entry for its
+retry delay. The delay doubles on repeated failures, from
+`sv2.jd.retry_initial_seconds` to `sv2.jd.retry_max_seconds`. A successful
+setup alone does not reset that history: the entry must remain healthy through
+the recovery hold. A Noise authentication failure flags the entry and holds it
+for at least `sv2.jd.authority_hold_seconds`: an answer signed by another
+authority, a certificate outside its validity window, or a frame that fails
+its tag. A server that accepts the connection and then stays silent or closes
+before answering the handshake has shown nothing either way, and gets the
+ordinary retry delay. A refused
+`SetupConnection` or missing required feature disables that entry until node
+restart. Under specification section 6.2, refusing a valid share for an
+accepted job on the current tip flags the pool as dishonest and applies the
+same long hold. Refusals for older tips contribute to stale and reject rates.
+
+While a lower-priority entry is active, Knuth probes higher-priority entries
+in order, with at most one probe at a time. A probe keeps its Mining and JDS
+connections through the recovery hold and declares local work independently.
+It must accept a local custom job and remain healthy for
+`sv2.jd.recovery_hold_seconds` before it can replace the active entry. A
+switch from one pool to another happens only when a new connected tip starts
+the next local job, so the active pool's job is worked to its end. When every
+entry had failed and the node is on solo work, the recovered entry takes over
+as soon as its hold has passed. Probe attempts are spaced by
+`sv2.jd.probe_interval_seconds`. There are at most two upstream pairs open:
+the active pair and one probe pair.
+
+Only the active pair reports the downstream hash rate, since only its pool is
+sent shares. A probe opens its channel with a `nominal_hash_rate` of zero and
+sends no `UpdateChannel` while it probes. When it takes over at a job
+boundary, it sends a nonzero current sum in `UpdateChannel` at once. A pair
+started as the active one, including one connecting again after a followed
+`Reconnect`, opens its channel with the current sum.
+
+A pool can move either connection to another of its servers with `Reconnect`
+(specification sections 3.3 and 3.6.5), for example before maintenance. Knuth
+closes that entry's pair and connects it again with the new address, keeping
+the entry's place in the list and its retry history; the other connection
+returns to its own address. An empty host or a zero port keeps the present
+one. The new server must present a certificate signed by the same configured
+authority key, so a `Reconnect` cannot move the work to another pool: a
+mismatch is an authentication failure like any other. A `Reconnect` before
+the pair has had a local job accepted is followed only after the entry's retry
+hold, so a server that redirects every new connection cannot keep Knuth
+reconnecting without a pause. The new addresses last until that entry fails;
+its retry then uses the configured addresses. A malformed `Reconnect`, or one
+naming an address the configuration would refuse, demotes the entry for its
+retry delay. So does one that names an address outside I2P for an upstream
+reached over I2P when `net.proxy` is not set: that address would be dialed
+directly, and an I2P upstream never learns the node's address.
+
+`ChannelEndpointChanged` (section 3.6.4) is how a proxy in front of the pool
+says it moved the extended channel to another endpoint. The Mining connection
+negotiates no extensions, so there is nothing to negotiate again: the channel
+and its work stay as they are. One naming another channel, or arriving before
+the channel is open, ends the attempt like any other misaddressed message.
+
+Response latency above `sv2.jd.max_latency_milliseconds` also demotes an
+entry. An answer through Tor or over I2P crosses several relays each way, so
+an entry reached through `net.proxy` is held to that setting or to 15 seconds,
+whichever is longer, and an I2P entry to that setting or to 45 seconds. An
+entry dialed directly is held to the setting alone. Share health uses a rolling window of `sv2.jd.health_window` results;
+once that window is full, a stale or reject percentage strictly above its
+threshold demotes the entry. With more than one configured upstream, a refusal
+of a valid current-tip share is flagged immediately, without waiting for a
+full window.
+
+| Setting (`sv2.jd.` prefix) | Default | Accepted range |
+|---|---|---|
+| `retry_initial_seconds` | 5 | 1 to 3600, no greater than `retry_max_seconds` |
+| `retry_max_seconds` | 300 | 1 to 3600 |
+| `authority_hold_seconds` | 3600 | 60 to 86400, at least `retry_max_seconds` |
+| `recovery_hold_seconds` | 60 | 1 to 3600 |
+| `probe_interval_seconds` | 10 | 1 to 600 |
+| `max_latency_milliseconds` | 5000 | 1 to 600000 |
+| `max_stale_percent` | 20 | 1 to 100 |
+| `max_reject_percent` | 10 | 1 to 100 |
+| `health_window` | 20 | 1 to 1024 |
+
+The existing `[sv2 jd]` log reports each entry by its one-based position in
+the configured list: connecting, probing, ready, recovered or demoted, with
+the last error and retry hold on failure. Authentication holds,
+disabled-until-restart entries and dishonest pools are distinguished. Payout
+fallback and an all-unavailable list are logged as solo. No new RPC method is
+required for this status. Setup and extended-channel refusals include the
+upstream's error code in that log, bounded in length and restricted to
+printable ASCII.
 
 Both connections run independently of the listener, the template build and
 downstream miners. A slow or silent upstream cannot hold those up: solo jobs
@@ -790,6 +958,6 @@ sent in parts, as above. `coinbase-only` has neither limit. The output queue hol
 frames. Shares that arrive before the custom
 job id is known are retained up to 32 and then dropped. An output queue that
 refuses a declaration, a share or a hash rate update ends the attempt and
-continues solo. No reconnect or alternate pool is tried for that failure. The
-only reconnect is the Job Declaration connection opened when
-`RequestExtensions` goes unanswered.
+advances failover while solo work continues. Switching pools changes the payout
+and upstream share routing; it does not replace the node's transaction
+selection or stop its downstream listener.

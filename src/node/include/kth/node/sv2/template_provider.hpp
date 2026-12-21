@@ -240,6 +240,15 @@ struct template_provider_clock {
 
 struct jd_client;
 
+// The node's routes for outbound connections, which the Job Declaration
+// client's upstreams take as its peer connections do: net.proxy,
+// net.proxy_randomize and net.i2psam.
+struct upstream_route {
+    std::string proxy;
+    bool proxy_randomize = true;
+    std::string i2p_bridge;
+};
+
 // Accepts Template Distribution and Mining Protocol clients on
 // sv2.bind:sv2.port. Like the JSON-RPC server it runs on the node's executor,
 // with one coroutine per connection, and every socket is owned by one strand.
@@ -250,12 +259,14 @@ struct template_provider {
     // `handshakes` computes the key generation and the two ECDH of each Noise
     // handshake, off the strand that serves every connection: `executor`
     // when empty, as in the node. `network` is the one sv2.mining.address
-    // must be a cashaddr of.
+    // must be a cashaddr of. `route` is how the Job Declaration upstreams
+    // leave the node.
     template_provider(sv2_settings const& settings, ::asio::any_io_executor executor,
         blockchain::block_chain& chain, mining::doorbell& work_changes,
         std::optional<noise_credentials> credentials = std::nullopt,
         template_provider_clock clock = {}, ::asio::any_io_executor handshakes = {},
-        domain::config::network network = domain::config::network::mainnet);
+        domain::config::network network = domain::config::network::mainnet,
+        upstream_route route = {});
 
     // Bind the listener and serve connections until stop(). Intended to be
     // co_spawned. Returns on a bind error, or once every connection has ended
@@ -281,6 +292,11 @@ struct template_provider {
     // first channel.
     std::chrono::steady_clock::duration setup_timeout = std::chrono::seconds(30);
 
+    // The longest an offline certificate's watch waits before it reads the
+    // time again. A wait runs on a steady clock, and the certificate's moments
+    // are on the system clock, which can jump, as when it is set at boot.
+    static constexpr std::chrono::seconds certificate_recheck{60};
+
 private:
     ::asio::awaitable<void> run_owned();
     // `closed` is the connection's: it closes it when its inputs end, which
@@ -295,6 +311,7 @@ private:
 
     sv2_settings const settings_;
     domain::config::network const network_;
+    upstream_route const route_;
     blockchain::block_chain& chain_;
     // What sv2.mining.address pays, once run() has decoded it. Unset while the
     // Mining Protocol is off.

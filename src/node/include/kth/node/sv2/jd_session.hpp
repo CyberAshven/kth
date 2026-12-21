@@ -33,6 +33,7 @@ struct jd_session {
         bool close = false;
         bool ready = false;
         std::string error;
+        bool incompatible = false;
     };
 
     jd_session(jd_peer peer, std::string host, uint16_t port,
@@ -92,7 +93,7 @@ private:
         idle, awaiting_setup, awaiting_extensions, awaiting_channel, ready, closed
     };
 
-    [[nodiscard]] result fail(std::string error);
+    [[nodiscard]] result fail(std::string error, bool incompatible = false);
     [[nodiscard]] result process_setup(message_header const& header, byte_span payload);
     [[nodiscard]] result process_extensions(message_header const& header, byte_span payload);
     [[nodiscard]] result process_channel(message_header const& header, byte_span payload);

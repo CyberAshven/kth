@@ -7,6 +7,7 @@
 #include "sync_harness.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -25,8 +26,10 @@
 #include <asio/as_tuple.hpp>
 #include <asio/buffer.hpp>
 #include <asio/co_spawn.hpp>
+#include <asio/detached.hpp>
 #include <asio/io_context.hpp>
 #include <asio/ip/address_v4.hpp>
+#include <asio/ip/tcp.hpp>
 #include <asio/read.hpp>
 #include <asio/steady_timer.hpp>
 #include <asio/this_coro.hpp>
@@ -34,9 +37,9 @@
 #include <asio/use_future.hpp>
 #include <asio/write.hpp>
 
+#include <kth/blockchain/interface/block_chain.hpp>
 #include <spdlog/sinks/ringbuffer_sink.h>
 #include <spdlog/spdlog.h>
-
 #include <kth/domain/chain/compact.hpp>
 #include <kth/domain/chain/header.hpp>
 #include <kth/domain/chain/output.hpp>
@@ -51,6 +54,7 @@
 #include <kth/node/p2p_node.hpp>
 #include <kth/node/sv2/connection.hpp>
 #include <kth/node/sv2/jd_client.hpp>
+#include <kth/node/sv2/jd_failover.hpp>
 #include <kth/node/sv2/jd_messages.hpp>
 #include <kth/node/sv2/mining_messages.hpp>
 #include <kth/node/sv2/noise.hpp>
@@ -184,6 +188,23 @@ struct io_driver {
         REQUIRE(state->size == 0);
         REQUIRE(state->error == ::asio::error::eof);
     }
+
+    void eof_after_pending(::asio::ip::tcp::socket& socket) {
+        auto const end = std::chrono::steady_clock::now() + 5s;
+        for (;;) {
+            auto const now = std::chrono::steady_clock::now();
+            REQUIRE(now < end);
+            auto const state = begin_read(socket, 8192, false);
+            REQUIRE(wait_until([&] { return state->done; },
+                std::chrono::duration_cast<std::chrono::milliseconds>(end - now)));
+            if (state->error) {
+                REQUIRE(state->error == ::asio::error::eof);
+                REQUIRE(state->size == 0);
+                return;
+            }
+            REQUIRE(state->size != 0);
+        }
+    }
 };
 
 struct fake_upstream {
@@ -226,6 +247,19 @@ struct fake_upstream {
         socket.close(ignored);
     }
 
+    void accept_again() {
+        std::error_code error;
+        socket.close(error);
+        REQUIRE_FALSE(error);
+        transport.reset();
+        frames.clear();
+        accepted = std::make_shared<operation>();
+        acceptor.async_accept(socket, [state = accepted](std::error_code error) {
+            state->error = error;
+            state->done = true;
+        });
+    }
+
     void handshake() {
         REQUIRE(driver.wait_until([&] { return accepted->done; }));
         REQUIRE_FALSE(accepted->error);
@@ -260,15 +294,19 @@ struct fake_upstream {
 
     template <typename Message>
     void send(Message const& message) {
-        send_plain(frame(message));
+        send_frame(frame(message));
     }
 
-    void send_plain(data_chunk plain) {
-        auto const bytes = transport->encrypt_frame(plain);
+    void send_frame(data_chunk const& plaintext) {
+        auto const bytes = transport->encrypt_frame(plaintext);
         REQUIRE(bytes);
         // A protocol reply can straddle reads just like its encrypted tags.
         driver.write(socket, data_chunk(bytes->begin(), bytes->end() - 1));
         driver.write(socket, data_chunk(bytes->end() - 1, bytes->end()));
+    }
+
+    void send_plain(data_chunk plain) {
+        send_frame(plain);
     }
 
     void finish_writing() {
@@ -314,6 +352,29 @@ node::sv2_settings settings(fake_upstream const& pool, fake_upstream const& jds)
     return value;
 }
 
+std::string upstream(fake_upstream const& pool, fake_upstream const& jds,
+    std::string const& identity = "account.worker", std::string const& mode = "full-template") {
+    return "127.0.0.1:" + std::to_string(pool.port) + "|"
+        + noise_authority_key(pool.authority.public_key()) + "|127.0.0.1:"
+        + std::to_string(jds.port) + "|" + noise_authority_key(jds.authority.public_key())
+        + "|" + identity + "|" + mode;
+}
+
+node::sv2_settings settings(fake_upstream const& first_pool, fake_upstream const& first_jds,
+    fake_upstream const& second_pool, fake_upstream const& second_jds,
+    std::string const& mode = "full-template") {
+    auto value = settings(first_pool, first_jds);
+    value.jd.mining_address.clear();
+    value.jd.mining_authority_public_key.clear();
+    value.jd.jds_address.clear();
+    value.jd.jds_authority_public_key.clear();
+    value.jd.user_identity.clear();
+    value.jd.mode.clear();
+    value.jd.upstreams = {upstream(first_pool, first_jds, "account.worker", mode),
+        upstream(second_pool, second_jds, "account.worker", mode)};
+    return value;
+}
+
 ::asio::awaitable<void> run_client(std::shared_ptr<jd_client> client) {
     co_await client->run();
 }
@@ -347,14 +408,15 @@ struct client_fixture : io_driver {
         }
     }
 
-    void start(node::sv2_settings const& configuration, blockchain::block_chain* chain = nullptr) {
+    void start(node::sv2_settings const& configuration, blockchain::block_chain* chain = nullptr,
+        jd_route route = {}) {
         if (chain) {
             rings = ::asio::co_spawn(io, node::mining::ring_on_work_changes(
                 work_changes.subscribe(), work, work_ends), ::asio::use_future);
             run_work_changes(*chain);
         }
         client = std::make_shared<jd_client>(configuration, io.get_executor(), chain,
-            chain ? &work : nullptr);
+            chain ? &work : nullptr, ::asio::any_io_executor{}, std::move(route));
         ready = ::asio::co_spawn(io, await_client_ready(client), ::asio::use_future);
         result = ::asio::co_spawn(io, run_client(client), ::asio::use_future);
     }
@@ -390,11 +452,127 @@ struct client_fixture : io_driver {
     }
 
     void finished(bool success) {
-        await(result);
-        REQUIRE_NOTHROW(result.get());
         await(ready);
         if (success) REQUIRE_NOTHROW(ready.get());
         else REQUIRE_THROWS_AS(ready.get(), std::system_error);
+        client->stop();
+        await(result);
+        REQUIRE_NOTHROW(result.get());
+    }
+};
+
+// A SOCKS5 proxy on a loopback port (RFC 1928), as far as these tests go: no
+// authentication, one CONNECT to an IPv4 address or a name, then bytes both
+// ways until either side ends. Every upstream here listens on this host, so
+// the port asked for is the whole address. Its connections hold what they
+// use, so they outlive the relay that accepted them.
+struct socks5_relay {
+    using tcp = ::asio::ip::tcp;
+
+    std::shared_ptr<tcp::acceptor> acceptor;
+    std::shared_ptr<size_t> opened = std::make_shared<size_t>(0);
+    uint16_t port = 0;
+
+    explicit socks5_relay(io_driver& driver)
+        : acceptor(std::make_shared<tcp::acceptor>(driver.io))
+    {
+        std::error_code error;
+        tcp::endpoint const endpoint(::asio::ip::address_v4::loopback(), 0);
+        acceptor->open(endpoint.protocol(), error);
+        REQUIRE_FALSE(error);
+        acceptor->bind(endpoint, error);
+        REQUIRE_FALSE(error);
+        acceptor->listen(tcp::socket::max_listen_connections, error);
+        REQUIRE_FALSE(error);
+        auto const bound = acceptor->local_endpoint(error);
+        REQUIRE_FALSE(error);
+        port = bound.port();
+        REQUIRE(port != 0);
+        ::asio::co_spawn(driver.io, serve_all(acceptor, opened), ::asio::detached);
+    }
+
+    ~socks5_relay() {
+        std::error_code ignored;
+        acceptor->close(ignored);
+    }
+
+    [[nodiscard]] std::string address() const {
+        return "127.0.0.1:" + std::to_string(port);
+    }
+
+    static ::asio::awaitable<void> serve_all(std::shared_ptr<tcp::acceptor> listening,
+        std::shared_ptr<size_t> count) {
+        for (;;) {
+            auto [error, socket] = co_await listening->async_accept(::asio::as_tuple(::asio::use_awaitable));
+            if (error) co_return;
+            ::asio::co_spawn(listening->get_executor(),
+                serve(std::make_shared<tcp::socket>(std::move(socket)), count), ::asio::detached);
+        }
+    }
+
+    static ::asio::awaitable<bool> take(tcp::socket& socket, uint8_t* bytes, size_t size) {
+        auto [error, count] = co_await ::asio::async_read(socket, ::asio::buffer(bytes, size),
+            ::asio::as_tuple(::asio::use_awaitable));
+        co_return ! error;
+    }
+
+    static ::asio::awaitable<bool> say(tcp::socket& socket, std::string bytes) {
+        auto [error, count] = co_await ::asio::async_write(socket, ::asio::buffer(bytes),
+            ::asio::as_tuple(::asio::use_awaitable));
+        co_return ! error;
+    }
+
+    static ::asio::awaitable<void> pump(std::shared_ptr<tcp::socket> from, std::shared_ptr<tcp::socket> to) {
+        std::array<uint8_t, 4096> buffer{};
+        for (;;) {
+            auto [read_error, size] = co_await from->async_read_some(::asio::buffer(buffer),
+                ::asio::as_tuple(::asio::use_awaitable));
+            if (read_error) break;
+            auto [write_error, written] = co_await ::asio::async_write(*to, ::asio::buffer(buffer.data(), size),
+                ::asio::as_tuple(::asio::use_awaitable));
+            if (write_error) break;
+        }
+        // One side ended: the other pump's read ends with it.
+        std::error_code ignored;
+        from->close(ignored);
+        to->close(ignored);
+    }
+
+    static ::asio::awaitable<void> serve(std::shared_ptr<tcp::socket> client_side, std::shared_ptr<size_t> count) {
+        std::array<uint8_t, 2> greeting{};
+        if ( ! co_await take(*client_side, greeting.data(), greeting.size()) || greeting[0] != 0x05) co_return;
+        std::array<uint8_t, 255> methods{};
+        if ( ! co_await take(*client_side, methods.data(), greeting[1])) co_return;
+        if ( ! co_await say(*client_side, std::string{char(0x05), char(0x00)})) co_return;
+        std::array<uint8_t, 4> request{};
+        if ( ! co_await take(*client_side, request.data(), request.size())) co_return;
+        if (request[0] != 0x05 || request[1] != 0x01) co_return;
+        if (request[3] == 0x03) {
+            uint8_t length = 0;
+            if ( ! co_await take(*client_side, &length, 1)) co_return;
+            std::array<uint8_t, 255> name{};
+            if ( ! co_await take(*client_side, name.data(), length)) co_return;
+        } else if (request[3] == 0x01) {
+            std::array<uint8_t, 4> address{};
+            if ( ! co_await take(*client_side, address.data(), address.size())) co_return;
+        } else {
+            co_return;
+        }
+        std::array<uint8_t, 2> target{};
+        if ( ! co_await take(*client_side, target.data(), target.size())) co_return;
+        auto const target_port = uint16_t((uint16_t{target[0]} << 8) | target[1]);
+
+        auto pool_side = std::make_shared<tcp::socket>(client_side->get_executor());
+        auto [error] = co_await pool_side->async_connect(
+            tcp::endpoint(::asio::ip::address_v4::loopback(), target_port),
+            ::asio::as_tuple(::asio::use_awaitable));
+        if (error) co_return;
+        // Succeeded; the bound address is unused.
+        if ( ! co_await say(*client_side, std::string{char(0x05), char(0x00), char(0x00), char(0x01),
+                char(0), char(0), char(0), char(0), char(0), char(0)})) co_return;
+        ++*count;
+        ::asio::co_spawn(client_side->get_executor(), pump(client_side, pool_side), ::asio::detached);
+        co_await pump(pool_side, client_side);
     }
 };
 
@@ -827,6 +1005,71 @@ void handshake_upstreams(client_fixture& fixture, bool full, hash_digest const* 
         jd_session::min_extranonce_size, data_chunk(8, 0x12), 8});
 }
 
+void handshake_upstreams(fake_upstream& pool, fake_upstream& jds, bool full,
+    hash_digest const* target = nullptr, std::string const& identity = "account.worker") {
+    pool.handshake();
+    jds.handshake();
+    auto const mining = pool.receive<setup_connection>();
+    REQUIRE(mining.protocol == setup_connection::protocol_mining);
+    REQUIRE(mining.endpoint_port == pool.port);
+    REQUIRE(mining.flags == (mining_flag_requires_work_selection | mining_flag_requires_version_rolling));
+    auto const declaration = jds.receive<setup_connection>();
+    REQUIRE(declaration.protocol == setup_connection::protocol_job_declaration);
+    REQUIRE(declaration.endpoint_port == jds.port);
+    REQUIRE(declaration.flags == (full ? 1u : 0u));
+    // The merged client negotiates extensions on both connections in both
+    // modes. Grant 0x4C54 where full-template requires it and leave payout
+    // outputs off, matching the legacy token allocation these tests use.
+    jds.send(setup_connection_success{2, 0});
+    auto const jds_extensions = jds.receive<request_extensions>();
+    REQUIRE(jds_extensions.requested_extensions == requested_extensions(full));
+    if (full) {
+        jds.send(request_extensions_success{jds_extensions.request_id,
+            {large_templates_extension}});
+    } else {
+        jds.send(request_extensions_error{jds_extensions.request_id, {}, {}});
+    }
+    pool.send(setup_connection_success{2, mining_flag_requires_extended_channels});
+    auto const pool_extensions = pool.receive<request_extensions>();
+    REQUIRE(pool_extensions.requested_extensions
+        == std::vector<uint16_t>{large_templates_extension});
+    pool.send(request_extensions_success{pool_extensions.request_id,
+        {large_templates_extension}});
+    auto const request = pool.receive<open_extended_mining_channel>();
+    REQUIRE(request.user_identity == identity);
+    REQUIRE(request.min_extranonce_size == jd_session::min_extranonce_size);
+    hash_digest maximum;
+    maximum.fill(0xff);
+    pool.send(open_extended_mining_channel_success{request.request_id, 7,
+        target == nullptr ? maximum : *target,
+        jd_session::min_extranonce_size, data_chunk(8, 0x12), 8});
+}
+
+set_custom_mining_job accept_coinbase_template(fake_upstream& pool, fake_upstream& jds,
+    uint32_t job_id = 77) {
+    auto const allocation = jds.receive<allocate_mining_job_token>();
+    jds.send(allocate_mining_job_token_success{allocation.request_id,
+        {1, 2, 3}, output_bytes(pool_output_list())});
+    auto const custom = pool.receive<set_custom_mining_job>();
+    REQUIRE(custom.request_id == allocation.request_id);
+    pool.send(set_custom_mining_job_success{custom.channel_id, custom.request_id, job_id});
+    return custom;
+}
+
+node::mining::pool_proof proof_for(jd_notice const& notice) {
+    node::mining::pool_proof proof;
+    proof.work_id = notice.pooled.work_id;
+    // Coinbase generation the pool declared. A zero here is not "unset":
+    // the client drops a proof whose generation is not that declaration.
+    proof.generation = notice.pooled.generation;
+    proof.prev_hash = notice.previous;
+    proof.upstream_extranonce.resize(notice.pooled.upstream_extranonce_size, 0x44);
+    proof.version = notice.pooled.tmpl.version;
+    proof.ntime = notice.pooled.tmpl.current_time;
+    proof.bits = notice.pooled.tmpl.bits;
+    return proof;
+}
+
 struct declared_template {
     declare_mining_job declaration;
     bool full = false;
@@ -837,20 +1080,20 @@ struct declared_template {
 // `finish` false stops after DeclareMiningJob, before its Success. The pool
 // coinbase is already published from the token, so the caller can refuse the
 // declaration and watch the next job return to the solo payout.
-declared_template declare_local_template(client_fixture& fixture, miner_link& miner,
-    bool full, bool finish = true) {
-    auto const allocation = fixture.jds.receive<allocate_mining_job_token>();
+declared_template declare_local_template(io_driver& driver, fake_upstream& pool,
+    fake_upstream& jds, miner_link& miner, bool full, bool finish = true) {
+    auto const allocation = jds.receive<allocate_mining_job_token>();
     REQUIRE(allocation.user_identifier == "account.worker");
     REQUIRE(allocation.request_id != 0);
     // Coinbase-only must not follow the token with DeclareMiningJob. Arm the
     // read before the token succeeds, while the JDS socket is still idle.
     std::shared_ptr<operation> quiet;
-    if ( ! full) quiet = fixture.begin_read(fixture.jds.socket, 1);
-    fixture.jds.send(allocate_mining_job_token_success{allocation.request_id,
+    if ( ! full) quiet = driver.begin_read(jds.socket, 1);
+    jds.send(allocate_mining_job_token_success{allocation.request_id,
         {1, 2, 3}, output_bytes(pool_output_list())});
     declare_mining_job declaration{};
     if (full) {
-        declaration = fixture.jds.receive<declare_mining_job>();
+        declaration = jds.receive<declare_mining_job>();
         REQUIRE(declaration.request_id == allocation.request_id);
         REQUIRE(declaration.mining_job_token == data_chunk{1, 2, 3});
         REQUIRE(declaration.excess_data.empty());
@@ -863,20 +1106,20 @@ declared_template declare_local_template(client_fixture& fixture, miner_link& mi
             REQUIRE(pays(coinbase_from(pooled), pool_script(), 2));
             return {std::move(declaration), full, {}, pooled};
         }
-        fixture.jds.send(provide_missing_transactions{declaration.request_id, {}});
-        auto const supplied = fixture.jds.receive<provide_missing_transactions_success>();
+        jds.send(provide_missing_transactions{declaration.request_id, {}});
+        auto const supplied = jds.receive<provide_missing_transactions_success>();
         REQUIRE(supplied.request_id == declaration.request_id);
         REQUIRE(supplied.transaction_list.empty());
-        fixture.jds.send(declare_mining_job_success{declaration.request_id, {9, 8, 7}});
+        jds.send(declare_mining_job_success{declaration.request_id, {9, 8, 7}});
     }
-    auto const custom = fixture.pool.receive<set_custom_mining_job>();
+    auto const custom = pool.receive<set_custom_mining_job>();
     if (quiet) {
         CHECK_FALSE(quiet->done);
         // Join the silence read before callers read the JDS socket again.
         std::error_code error;
-        fixture.jds.socket.cancel(error);
+        jds.socket.cancel(error);
         REQUIRE_FALSE(error);
-        REQUIRE(fixture.wait_until([&] { return quiet->done; }));
+        REQUIRE(driver.wait_until([&] { return quiet->done; }));
     }
     REQUIRE(custom.channel_id == 7);
     REQUIRE(custom.request_id == allocation.request_id);
@@ -910,6 +1153,11 @@ declared_template declare_local_template(client_fixture& fixture, miner_link& mi
     REQUIRE(std::equal(custom.coinbase_prefix.begin(), custom.coinbase_prefix.end(), script.begin()));
     REQUIRE(pays(tx, pool_script(), 2));
     return {std::move(declaration), full, custom, pooled};
+}
+
+declared_template declare_local_template(client_fixture& fixture, miner_link& miner,
+    bool full, bool finish = true) {
+    return declare_local_template(fixture, fixture.pool, fixture.jds, miner, full, finish);
 }
 
 hash_digest share_hash(downstream_work const& work, data_chunk const& extranonce, uint32_t nonce) {
@@ -957,7 +1205,7 @@ void expect_idle(io_driver& driver, ::asio::ip::tcp::socket& socket) {
     REQUIRE(driver.wait_until([&] { return quiet->done; }));
 }
 
-void require_no_reconnect(client_fixture& fixture) {
+void require_no_immediate_retry(client_fixture& fixture) {
     ::asio::ip::tcp::socket retry(fixture.io);
     auto accepted = std::make_shared<operation>();
     fixture.pool.acceptor.async_accept(retry, [accepted](std::error_code error) {
@@ -972,6 +1220,10 @@ void require_no_reconnect(client_fixture& fixture) {
     });
     CHECK_FALSE(fixture.wait_until([&] { return accepted->done; }, 50ms));
     CHECK_FALSE(jd_accepted->done);
+}
+
+void require_no_reconnect(client_fixture& fixture) {
+    require_no_immediate_retry(fixture);
 }
 
 // Swap the default logger for one that keeps what was written, including debug.
@@ -1220,7 +1472,7 @@ payout_round complete_payout(client_fixture& fixture, miner_link& miner, bool fu
 
 } // namespace
 
-TEST_CASE("sv2 JD client negotiates both modes and consumes either upstream disconnect without reconnecting", "[sv2 jd]") {
+TEST_CASE("sv2 JD client negotiates both modes and backs off after either upstream disconnect", "[sv2 jd]") {
     for (bool const full_template : {false, true}) {
         for (bool const pool_drop : {false, true}) {
             CAPTURE(full_template, pool_drop);
@@ -1242,27 +1494,307 @@ TEST_CASE("sv2 JD client negotiates both modes and consumes either upstream disc
             // An EOF after the one channel request also proves that no second
             // channel request was queued while both upstreams were ready.
             (pool_drop ? fixture.pool : fixture.jds).finish_writing();
-            fixture.await(fixture.result);
-            REQUIRE_NOTHROW(fixture.result.get());
             fixture.eof(fixture.pool.socket);
             fixture.eof(fixture.jds.socket);
-
-            ::asio::ip::tcp::socket retry(fixture.io);
-            auto accepted = std::make_shared<operation>();
-            fixture.pool.acceptor.async_accept(retry, [accepted](std::error_code error) {
-                accepted->error = error;
-                accepted->done = true;
-            });
-            ::asio::ip::tcp::socket jd_retry(fixture.io);
-            auto jd_accepted = std::make_shared<operation>();
-            fixture.jds.acceptor.async_accept(jd_retry, [jd_accepted](std::error_code error) {
-                jd_accepted->error = error;
-                jd_accepted->done = true;
-            });
-            CHECK_FALSE(fixture.wait_until([&] { return accepted->done; }, 50ms));
-            CHECK_FALSE(jd_accepted->done);
+            require_no_immediate_retry(fixture);
+            CHECK(fixture.result.wait_for(0s) != std::future_status::ready);
+            fixture.client->stop();
+            fixture.await(fixture.result);
+            REQUIRE_NOTHROW(fixture.result.get());
         }
     }
+}
+
+TEST_CASE("sv2 JD starts the first configured entry and advances after connection or setup failure", "[sv2 jd]") {
+    enum class trigger { connect, pool_setup, jds_setup, fixed_version, channel, timeout, latency, pool_drop, jds_drop };
+    auto which = trigger::connect;
+    SECTION("connect failure") {}
+    SECTION("pool setup refused") { which = trigger::pool_setup; }
+    SECTION("JDS setup refused") { which = trigger::jds_setup; }
+    SECTION("required version rolling missing") { which = trigger::fixed_version; }
+    SECTION("extended channel refused") { which = trigger::channel; }
+    SECTION("setup message timeout") { which = trigger::timeout; }
+    SECTION("setup latency exceeds threshold") { which = trigger::latency; }
+    SECTION("pool dropped") { which = trigger::pool_drop; }
+    SECTION("JDS dropped") { which = trigger::jds_drop; }
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds);
+    configuration.jd.response_timeout_seconds = 1;
+    if (which == trigger::latency) {
+        configuration.jd.response_timeout_seconds = 3;
+        configuration.jd.max_latency_milliseconds = 1000;
+    }
+    configuration.jd.upstreams.back() = upstream(backup_pool, backup_jds, "backup.worker", "coinbase-only");
+    if (which == trigger::connect) {
+        std::error_code error;
+        fixture.pool.acceptor.close(error);
+        REQUIRE_FALSE(error);
+    }
+    fixture.start(configuration);
+    if (which != trigger::connect) {
+        fixture.setup();
+        (void)fixture.jds.receive<setup_connection>();
+        CHECK_FALSE(backup_pool.accepted->done);
+        CHECK_FALSE(backup_jds.accepted->done);
+        if (which == trigger::pool_setup) {
+            fixture.pool.send(setup_connection_error{mining_flag_requires_work_selection, "unsupported-feature-flags"});
+        } else if (which == trigger::jds_setup) {
+            fixture.jds.send(setup_connection_error{1, "unsupported-feature-flags"});
+        } else if (which == trigger::fixed_version) {
+            fixture.pool.send(setup_connection_success{2, mining_flag_requires_fixed_version});
+        } else if (which == trigger::timeout) {
+            fixture.jds.send(setup_connection_success{2, 0});
+            answer_extensions(fixture, false);
+        } else {
+            fixture.jds.send(setup_connection_success{2, 0});
+            answer_extensions(fixture, false);
+            if (which == trigger::latency) {
+                auto const delayed_until = std::chrono::steady_clock::now() + 1100ms;
+                REQUIRE(fixture.wait_until([&] {
+                    return std::chrono::steady_clock::now() >= delayed_until;
+                }, 2s));
+                fixture.pool.send(setup_connection_success{2, mining_flag_requires_extended_channels});
+            } else {
+                auto const request = fixture.open();
+                if (which == trigger::channel) {
+                    fixture.pool.send(open_mining_channel_error{request.request_id, "unknown-user"});
+                } else {
+                    fixture.accept(request);
+                    fixture.await(fixture.ready);
+                    REQUIRE_NOTHROW(fixture.ready.get());
+                    (which == trigger::pool_drop ? fixture.pool : fixture.jds).finish_writing();
+                }
+            }
+        }
+        fixture.eof(fixture.pool.socket);
+        fixture.eof(fixture.jds.socket);
+    }
+    handshake_upstreams(backup_pool, backup_jds, false, nullptr, "backup.worker");
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->active == std::optional<size_t>{1}
+            && status->entries[1].health == jd_health::healthy;
+    }));
+    if (fixture.ready.valid()) {
+        fixture.await(fixture.ready);
+        REQUIRE_NOTHROW(fixture.ready.get());
+    }
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+    fixture.eof(backup_pool.socket);
+    fixture.eof(backup_jds.socket);
+}
+
+#if defined(KTH_WITH_SOCKS5)
+// A build without the option has no proxy client: the entry never connects.
+TEST_CASE("sv2 JD an entry behind a proxy is held to the proxy's latency limit, not the setting",
+          "[sv2 jd][socks5]") {
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    socks5_relay proxy(fixture);
+    auto configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds);
+    configuration.jd.response_timeout_seconds = 3;
+    configuration.jd.max_latency_milliseconds = 1000;
+    configuration.jd.upstreams.back() = upstream(backup_pool, backup_jds, "backup.worker", "coinbase-only");
+    fixture.start(configuration, nullptr, jd_route{proxy.address(), false, nullptr});
+    // Both connections of the first entry come through the proxy.
+    fixture.setup();
+    (void)fixture.jds.receive<setup_connection>();
+    CHECK(*proxy.opened == 2);
+    fixture.jds.send(setup_connection_success{2, 0});
+
+    // The late answer of "setup latency exceeds threshold" above: 1.1 seconds
+    // against a setting of 1, which demotes an entry dialed directly. An
+    // entry reached through the proxy is held to 15 seconds, so the client
+    // takes the answer and goes on to open its channel on the same pool.
+    auto const delayed_until = std::chrono::steady_clock::now() + 1100ms;
+    REQUIRE(fixture.wait_until([&] {
+        return std::chrono::steady_clock::now() >= delayed_until;
+    }, 2s));
+    auto const request = fixture.open();
+    fixture.accept(request);
+    CHECK_FALSE(backup_pool.accepted->done);
+    CHECK_FALSE(backup_jds.accepted->done);
+    CHECK(*proxy.opened == 2);
+
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+}
+#endif
+
+TEST_CASE("sv2 JD flags an authority mismatch and moves to the next entry without an immediate retry", "[sv2 jd]") {
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds);
+    auto const wrong_key = noise_authority_key(keypair(9).public_key());
+    auto& first = configuration.jd.upstreams.front();
+    auto const actual_key = noise_authority_key(fixture.pool.authority.public_key());
+    auto const offset = first.find(actual_key);
+    REQUIRE(offset != std::string::npos);
+    first.replace(offset, actual_key.size(), wrong_key);
+    fixture.start(configuration);
+    fixture.jds.handshake();
+    (void)fixture.jds.receive<setup_connection>();
+    fixture.pool.handshake();
+    fixture.eof(fixture.pool.socket);
+    fixture.eof(fixture.jds.socket);
+    handshake_upstreams(backup_pool, backup_jds, true);
+    fixture.await(fixture.ready);
+    REQUIRE_NOTHROW(fixture.ready.get());
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->active == std::optional<size_t>{1}
+            && status->entries[1].health == jd_health::healthy;
+    }));
+    auto const status = fixture.client->status();
+    REQUIRE(status->entries.size() == 2);
+    REQUIRE(status->entries.front().health == jd_health::authority_hold);
+    REQUIRE_FALSE(status->entries.front().last_error.empty());
+    REQUIRE(status->entries.front().retry_at > std::chrono::steady_clock::now());
+    require_no_immediate_retry(fixture);
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+}
+
+TEST_CASE("sv2 JD follows a Reconnect to another server of the same pool and keeps the entry's place", "[sv2 jd]") {
+    enum class side { mining, declaration, present };
+    auto moving = side::mining;
+    SECTION("the Mining connection moves") {}
+    SECTION("the JDS connection moves") { moving = side::declaration; }
+    SECTION("an empty host and a zero port keep the present address") { moving = side::present; }
+    client_fixture fixture;
+    // The fixture's pool and JDS authority secrets, so both prove the configured keys.
+    fake_upstream moved_pool(fixture, 4);
+    fake_upstream moved_jds(fixture, 5);
+    captured_log log;
+    fixture.start(settings(fixture.pool, fixture.jds));
+    handshake_upstreams(fixture, true);
+    fixture.await(fixture.ready);
+    REQUIRE_NOTHROW(fixture.ready.get());
+    if (moving == side::mining) fixture.pool.send(reconnect{"127.0.0.1", moved_pool.port});
+    else if (moving == side::declaration) fixture.jds.send(reconnect{"127.0.0.1", moved_jds.port});
+    else fixture.pool.send(reconnect{});
+    // The whole pair starts over; only the connection that was moved changes address.
+    fixture.eof_after_pending(fixture.pool.socket);
+    fixture.eof_after_pending(fixture.jds.socket);
+    if (moving != side::mining) fixture.pool.accept_again();
+    if (moving != side::declaration) fixture.jds.accept_again();
+    // SetupConnection names the address each connection now uses.
+    handshake_upstreams(moving == side::mining ? moved_pool : fixture.pool,
+        moving == side::declaration ? moved_jds : fixture.jds, true);
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->active == std::optional<size_t>{0}
+            && status->entries[0].health == jd_health::healthy;
+    }));
+    auto const status = fixture.client->status();
+    REQUIRE(status->entries[0].last_error.empty());
+    REQUIRE(status->entries[0].backoff == 0s);
+    REQUIRE(log.count("at the upstream's Reconnect") == 1);
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+}
+
+TEST_CASE("sv2 JD Reconnect cannot reach another authority, skip the retry hold or keep a dead address", "[sv2 jd]") {
+    enum class trigger { authority, early, malformed, invalid, unreachable };
+    auto which = trigger::authority;
+    SECTION("the new server proves another authority") {}
+    SECTION("Reconnect before the pair is healthy") { which = trigger::early; }
+    SECTION("malformed Reconnect") { which = trigger::malformed; }
+    SECTION("Reconnect to an invalid host") { which = trigger::invalid; }
+    SECTION("the new server drops the connection after its handshake") { which = trigger::unreachable; }
+    client_fixture fixture;
+    fake_upstream moved_pool(fixture, which == trigger::authority ? 9 : 4);
+    auto configuration = settings(fixture.pool, fixture.jds);
+    configuration.jd.retry_initial_seconds = 1;
+    configuration.jd.recovery_hold_seconds = 1;
+    fixture.start(configuration);
+    auto const expect_error = [&](std::string_view text, jd_health health) {
+        REQUIRE(fixture.wait_until([&] {
+            auto const status = fixture.client->status();
+            return status && status->entries[0].health == health;
+        }));
+        REQUIRE(fixture.client->status()->entries[0].last_error.find(text) != std::string::npos);
+    };
+    if (which == trigger::early) {
+        fixture.setup();
+        (void)fixture.jds.receive<setup_connection>();
+        fixture.pool.send(reconnect{"127.0.0.1", moved_pool.port});
+        fixture.eof_after_pending(fixture.pool.socket);
+        fixture.eof_after_pending(fixture.jds.socket);
+        expect_error("Reconnect before the pair was healthy", jd_health::backoff);
+        // The move waits for the retry hold, then uses the new address.
+        CHECK_FALSE(fixture.wait_until([&] { return moved_pool.accepted->done; }, 500ms));
+        fixture.jds.accept_again();
+        handshake_upstreams(moved_pool, fixture.jds, true);
+        REQUIRE(fixture.wait_until([&] {
+            auto const status = fixture.client->status();
+            return status && status->entries[0].health == jd_health::healthy;
+        }));
+    } else {
+        handshake_upstreams(fixture, true);
+        fixture.await(fixture.ready);
+        REQUIRE_NOTHROW(fixture.ready.get());
+        if (which == trigger::malformed) {
+            data_chunk const payload{0x05, 'p', 'o'};
+            auto bytes = to_data_chunk(message_header{0, reconnect::message_type,
+                static_cast<uint32_t>(payload.size())});
+            bytes.insert(bytes.end(), payload.begin(), payload.end());
+            fixture.pool.send_plain(bytes);
+        } else if (which == trigger::invalid) {
+            fixture.pool.send(reconnect{"pool host", 0});
+        } else {
+            fixture.pool.send(reconnect{"127.0.0.1", moved_pool.port});
+        }
+        fixture.eof_after_pending(fixture.pool.socket);
+        fixture.eof_after_pending(fixture.jds.socket);
+        if (which == trigger::malformed) {
+            expect_error("malformed upstream Reconnect", jd_health::backoff);
+        } else if (which == trigger::invalid) {
+            expect_error("named an invalid address", jd_health::backoff);
+        } else if (which == trigger::authority) {
+            // Mining goes to the new server; the JDS returns to its own address.
+            fixture.jds.accept_again();
+            REQUIRE(fixture.wait_until([&] { return fixture.jds.accepted->done; }));
+            moved_pool.handshake();
+            expect_error("", jd_health::authority_hold);
+            fixture.eof_after_pending(fixture.jds.socket);
+            require_no_immediate_retry(fixture);
+        } else {
+            fixture.jds.accept_again();
+            REQUIRE(fixture.wait_until([&] {
+                return moved_pool.accepted->done && fixture.jds.accepted->done;
+            }));
+            // Past the handshake, so the drop is a plain transient failure. A
+            // handshake cut short is held like an authentication failure.
+            moved_pool.handshake();
+            (void)moved_pool.receive<setup_connection>();
+            std::error_code error;
+            moved_pool.socket.close(error);
+            REQUIRE_FALSE(error);
+            expect_error("", jd_health::backoff);
+            fixture.eof_after_pending(fixture.jds.socket);
+            // The failed entry drops the redirect: its retry uses the configured address.
+            fixture.pool.accept_again();
+            fixture.jds.accept_again();
+            handshake_upstreams(fixture, true);
+            REQUIRE(fixture.wait_until([&] {
+                auto const status = fixture.client->status();
+                return status && status->entries[0].health == jd_health::healthy;
+            }));
+        }
+    }
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
 }
 
 TEST_CASE("sv2 JD client setup and extended channel refusals terminate both upstreams", "[sv2 jd]") {
@@ -1556,7 +2088,12 @@ TEST_CASE("sv2 JD publications wake every subscriber and coalesce to the latest 
 TEST_CASE("sv2 JD fallback finishes before a later tip and chain shutdown", "[sv2 jd]") {
     auto chain = started_chain("sv2_jd_fallback_tip_stop");
     client_fixture fixture;
-    fixture.start(settings(fixture.pool, fixture.jds), &chain->chain());
+    auto configuration = settings(fixture.pool, fixture.jds);
+    // DeclareMiningJob.Error demotes this entry. The client keeps running, so
+    // the hold has to outlast the successor below or that tip could revive it.
+    configuration.jd.retry_initial_seconds = 3600;
+    configuration.jd.retry_max_seconds = 3600;
+    fixture.start(configuration, &chain->chain());
     handshake_upstreams(fixture, true);
     fixture.await(fixture.ready);
     REQUIRE_NOTHROW(fixture.ready.get());
@@ -1571,18 +2108,44 @@ TEST_CASE("sv2 JD fallback finishes before a later tip and chain shutdown", "[sv
     fixture.jds.send(declare_mining_job_error{declaration.request_id, "policy-refused", {}});
     fixture.jds.finish_writing();
     REQUIRE(fixture.wait_until([&] {
-        return fixture.result.wait_for(0s) == std::future_status::ready;
+        auto const status = fixture.client->status();
+        auto const notice = fixture.client->notice();
+        return status && notice && ! notice->pool && notice->generation > pooled->generation
+            && status->entries.size() == 1
+            && status->entries[0].health == jd_health::backoff
+            && ! status->active && ! status->probe
+            && fixture.result.wait_for(0s) != std::future_status::ready;
     }, 1s));
-    REQUIRE_NOTHROW(fixture.result.get());
     auto const solo = fixture.client->notice();
     REQUIRE(solo);
     REQUIRE_FALSE(solo->pool);
     REQUIRE(solo->generation > pooled->generation);
+    auto const demoted = fixture.client->status();
+    REQUIRE(demoted);
+    REQUIRE(demoted->entries[0].health == jd_health::backoff);
+    REQUIRE(demoted->entries[0].last_error.find("JDS refused the local template") != std::string::npos);
+    REQUIRE(demoted->entries[0].retry_at > std::chrono::steady_clock::now());
+    REQUIRE_FALSE(demoted->active);
+    REQUIRE_FALSE(demoted->probe);
+    REQUIRE(fixture.result.wait_for(0s) != std::future_status::ready);
     fixture.eof(fixture.pool.socket);
     fixture.eof(fixture.jds.socket);
 
-    // Connecting a successor publishes a real tip after the JD attempt ended.
-    // It must not revive declarations or replace the terminal solo notice.
+    ::asio::ip::tcp::socket retry(fixture.io);
+    auto accepted = std::make_shared<operation>();
+    fixture.pool.acceptor.async_accept(retry, [accepted](std::error_code error) {
+        accepted->error = error;
+        accepted->done = true;
+    });
+    ::asio::ip::tcp::socket jd_retry(fixture.io);
+    auto jd_accepted = std::make_shared<operation>();
+    fixture.jds.acceptor.async_accept(jd_retry, [jd_accepted](std::error_code error) {
+        jd_accepted->error = error;
+        jd_accepted->done = true;
+    });
+
+    // The successor is a real tip on this client's strand. It must not open
+    // either socket again or replace the solo notice published for the error.
     auto const block = test::mine_block(solo->previous, 2, uint32_t(zulu_time()), 0, {}, 0);
     std::vector<domain::chain::block> const blocks{block};
     REQUIRE(chain->organizer().add_headers(test::headers_of(blocks)).headers_added == 1);
@@ -1591,8 +2154,23 @@ TEST_CASE("sv2 JD fallback finishes before a later tip and chain shutdown", "[sv
     auto const view = chain->chain().chain_view();
     REQUIRE(view);
     REQUIRE(view->tip_hash == block.hash());
-    CHECK_FALSE(fixture.wait_until([&] { return fixture.client->notice() != solo; }, 50ms));
+    REQUIRE_FALSE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return accepted->done || jd_accepted->done
+            || fixture.client->notice() != solo
+            || ! status
+            || status->entries.size() != 1
+            || status->entries[0].health != jd_health::backoff
+            || status->active.has_value()
+            || status->probe.has_value()
+            || fixture.result.wait_for(0s) == std::future_status::ready;
+    }, 50ms));
 
+    fixture.client->stop();
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.result.wait_for(0s) == std::future_status::ready;
+    }, 1s));
+    REQUIRE_NOTHROW(fixture.result.get());
     // run() has joined its watch of the work bell, so a later ring and chain
     // shutdown can outlive the client.
     std::weak_ptr<jd_client> const ended = fixture.client;
@@ -1763,6 +2341,11 @@ TEST_CASE("sv2 JD fallback pays the solo address on the next downstream job", "[
     client_fixture fixture;
     auto configuration = settings(fixture.pool, fixture.jds);
     configuration.jd.mode = full ? "full-template" : "coinbase-only";
+    // One entry, demoted rather than removed. The hold has to outlast every
+    // section, including the share refusal's dishonest hold.
+    configuration.jd.retry_initial_seconds = 3600;
+    configuration.jd.retry_max_seconds = 3600;
+    configuration.jd.authority_hold_seconds = 3600;
     std::string error;
     auto const payout = node::mining::payout_from_address(configuration.mining.address,
         domain::config::network::regtest, error);
@@ -1788,7 +2371,8 @@ TEST_CASE("sv2 JD fallback pays the solo address on the next downstream job", "[
         REQUIRE(jds_closed->error == ::asio::error::eof);
         CHECK_FALSE(pending->done);
         solo_job(fixture, provider.port, payout->script);
-        require_no_reconnect(fixture);
+        require_no_immediate_retry(fixture);
+        REQUIRE(provider.result.wait_for(0s) != std::future_status::ready);
         return;
     }
     auto const declared = declare_local_template(fixture, miner, full,
@@ -1821,7 +2405,696 @@ TEST_CASE("sv2 JD fallback pays the solo address on the next downstream job", "[
     require_solo_again(miner, declared.pooled, payout->script);
     fixture.eof(fixture.pool.socket);
     fixture.eof(fixture.jds.socket);
-    require_no_reconnect(fixture);
+    require_no_immediate_retry(fixture);
+    REQUIRE(provider.result.wait_for(0s) != std::future_status::ready);
+}
+
+TEST_CASE("sv2 JD advances to the next pool after token, declaration, custom job or share failure", "[sv2 jd]") {
+    enum class trigger { token, declaration, custom, share, share_timeout };
+    auto which = trigger::token;
+    SECTION("token timeout") {}
+    SECTION("declaration refused") { which = trigger::declaration; }
+    SECTION("custom job refused") { which = trigger::custom; }
+    SECTION("valid share refused") { which = trigger::share; }
+    SECTION("share response timeout") { which = trigger::share_timeout; }
+    bool const full = which != trigger::custom;
+    auto chain = started_chain("sv2_jd_next_pool");
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds,
+        full ? "full-template" : "coinbase-only");
+    configuration.jd.response_timeout_seconds = 1;
+    std::string error;
+    auto const solo = node::mining::payout_from_address(configuration.mining.address,
+        domain::config::network::regtest, error);
+    REQUIRE(solo);
+    provider_run provider(fixture, configuration, chain);
+    handshake_upstreams(fixture, full);
+    miner_link miner(fixture, provider.port);
+    REQUIRE(pays(coinbase_from(miner.work), solo->script, 1));
+    auto const original = miner.work;
+    std::optional<declared_template> declared;
+    if (which == trigger::token) {
+        auto const token = fixture.jds.receive<allocate_mining_job_token>();
+        REQUIRE(token.user_identifier == "account.worker");
+    } else {
+        declared = declare_local_template(fixture, miner, full, which != trigger::declaration);
+        if (which == trigger::declaration) {
+            fixture.jds.send(declare_mining_job_error{declared->declaration.request_id,
+                "pool-policy", {}});
+        } else if (which == trigger::custom) {
+            fixture.pool.send(set_custom_mining_job_error{declared->custom.channel_id,
+                declared->custom.request_id, "pool-policy"});
+        } else {
+            fixture.pool.send(set_custom_mining_job_success{declared->custom.channel_id,
+                declared->custom.request_id, 77});
+            data_chunk const extranonce(miner.opened.extranonce_size, 0x5a);
+            auto const nonce = find_nonce(declared->pooled, extranonce, false);
+            fixture.write(miner.socket, frame(submit_shares_extended{miner.opened.channel_id, 1,
+                declared->pooled.job.job_id, nonce, declared->pooled.prev.ntime_start,
+                declared->pooled.job.version, extranonce}));
+            auto const forwarded = fixture.pool.receive<submit_shares_extended>();
+            REQUIRE(forwarded.job_id == 77);
+            REQUIRE(receive_plain<submit_shares_success>(fixture, miner.socket).last_sequence_number == 1);
+            if (which == trigger::share) {
+                fixture.pool.send(submit_shares_error{forwarded.channel_id,
+                    forwarded.sequence_number, "stale-share"});
+            }
+        }
+        require_solo_again(miner, declared->pooled, solo->script);
+    }
+    fixture.eof(fixture.pool.socket);
+    fixture.eof(fixture.jds.socket);
+    // No template or downstream connection was replaced while the first pool
+    // failed. The second entry declares the same local transaction selection.
+    handshake_upstreams(backup_pool, backup_jds, full);
+    auto const replacement = declare_local_template(fixture, backup_pool, backup_jds, miner, full);
+    REQUIRE(replacement.pooled.prev.prev_hash == original.prev.prev_hash);
+    REQUIRE(replacement.pooled.job.merkle_path == original.job.merkle_path);
+    backup_pool.send(set_custom_mining_job_success{replacement.custom.channel_id,
+        replacement.custom.request_id, 88});
+    backup_pool.finish_writing();
+    require_solo_again(miner, replacement.pooled, solo->script);
+    fixture.eof(backup_pool.socket);
+    fixture.eof(backup_jds.socket);
+    solo_job(fixture, provider.port, solo->script);
+    provider.provider->stop();
+    fixture.await(provider.result);
+    REQUIRE_NOTHROW(provider.result.get());
+}
+
+TEST_CASE("sv2 JD retains one silent recovery probe while the healthy entry stays active", "[sv2 jd]") {
+    client_fixture fixture;
+    fake_upstream second_pool(fixture, 6);
+    fake_upstream second_jds(fixture, 7);
+    fake_upstream third_pool(fixture, 8);
+    fake_upstream third_jds(fixture, 9);
+    auto configuration = settings(fixture.pool, fixture.jds, second_pool, second_jds);
+    configuration.jd.upstreams.push_back(upstream(third_pool, third_jds));
+    configuration.jd.retry_initial_seconds = 1;
+    configuration.jd.probe_interval_seconds = 1;
+    fixture.start(configuration);
+    handshake_upstreams(fixture, true);
+    fixture.await(fixture.ready);
+    REQUIRE_NOTHROW(fixture.ready.get());
+    fixture.pool.finish_writing();
+    fixture.eof(fixture.pool.socket);
+    fixture.eof(fixture.jds.socket);
+    handshake_upstreams(second_pool, second_jds, true);
+    second_pool.finish_writing();
+    fixture.eof(second_pool.socket);
+    fixture.eof(second_jds.socket);
+    handshake_upstreams(third_pool, third_jds, true);
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->active == std::optional<size_t>{2}
+            && status->entries[2].health == jd_health::healthy;
+    }));
+    fixture.pool.accept_again();
+    fixture.jds.accept_again();
+    second_pool.accept_again();
+    second_jds.accept_again();
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.pool.accepted->done && fixture.jds.accepted->done;
+    }, 2s));
+    REQUIRE_FALSE(fixture.pool.accepted->error);
+    REQUIRE_FALSE(fixture.jds.accepted->error);
+    auto const probing = fixture.client->status();
+    REQUIRE(probing->active == std::optional<size_t>{2});
+    REQUIRE(probing->probe == std::optional<size_t>{0});
+    // Leave the first probe in Noise. Even once the other entry is eligible,
+    // it must not reserve another pair or displace the working third entry.
+    CHECK_FALSE(fixture.wait_until([&] {
+        return second_pool.accepted->done || second_jds.accepted->done;
+    }, 1100ms));
+    auto const held = fixture.client->status();
+    REQUIRE(held->active == std::optional<size_t>{2});
+    REQUIRE(held->probe == std::optional<size_t>{0});
+    REQUIRE(held->entries[2].health == jd_health::healthy);
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+    fixture.eof(third_pool.socket);
+    fixture.eof(third_jds.socket);
+}
+
+TEST_CASE("sv2 JD recovery waits for accepted work, the hold and a local job boundary", "[sv2 jd]") {
+    bool from_solo = false;
+    SECTION("recover from another pool") {}
+    SECTION("recover from solo after every pool failed, on the tip it has") { from_solo = true; }
+    auto chain = started_chain("sv2_jd_recovery");
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds, "coinbase-only");
+    if (from_solo) configuration.jd.upstreams.pop_back();
+    configuration.jd.retry_initial_seconds = 1;
+    configuration.jd.probe_interval_seconds = 1;
+    configuration.jd.recovery_hold_seconds = 1;
+    fixture.start(configuration, &chain->chain());
+    handshake_upstreams(fixture, false);
+    (void)accept_coinbase_template(fixture.pool, fixture.jds);
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->entries[0].health == jd_health::healthy;
+    }));
+    fixture.pool.finish_writing();
+    fixture.eof(fixture.pool.socket);
+    fixture.eof(fixture.jds.socket);
+    if ( ! from_solo) {
+        handshake_upstreams(backup_pool, backup_jds, false);
+        (void)accept_coinbase_template(backup_pool, backup_jds, 88);
+    }
+    auto const retained = from_solo ? std::optional<size_t>{} : std::optional<size_t>{1};
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->active == retained
+            && (from_solo || status->entries[1].health == jd_health::healthy);
+    }));
+    auto const active_notice = fixture.client->notice();
+    REQUIRE(active_notice);
+    REQUIRE(active_notice->pool == ! from_solo);
+    fixture.pool.accept_again();
+    fixture.jds.accept_again();
+    handshake_upstreams(fixture, false);
+    auto const token = fixture.jds.receive<allocate_mining_job_token>();
+    auto const connected_probe = fixture.client->status();
+    REQUIRE(connected_probe->probe == std::optional<size_t>{0});
+    REQUIRE(connected_probe->entries[0].health == jd_health::connecting);
+    REQUIRE(connected_probe->active == retained);
+    fixture.jds.send(allocate_mining_job_token_success{token.request_id,
+        {1, 2, 3}, output_bytes(pool_output_list())});
+    auto const custom = fixture.pool.receive<set_custom_mining_job>();
+    fixture.pool.send(set_custom_mining_job_success{custom.channel_id, custom.request_id, 99});
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[0].healthy_since.has_value();
+    }));
+    auto const recovered = fixture.client->status();
+    REQUIRE(recovered->active == retained);
+    REQUIRE(fixture.client->notice()->generation == active_notice->generation);
+    auto const hold_end = *recovered->entries[0].healthy_since + 1s;
+    REQUIRE(fixture.wait_until([&] { return std::chrono::steady_clock::now() >= hold_end; }, 2s));
+    if (from_solo) {
+        // Solo has no pool's job to finish. The entry takes over when its hold
+        // has passed, with no new block, and its job replaces the solo work.
+        REQUIRE(fixture.wait_until([&] {
+            return fixture.client->status()->active == std::optional<size_t>{0};
+        }));
+        REQUIRE(fixture.client->notice()->pool);
+    } else {
+        CHECK_FALSE(fixture.wait_until([&] {
+            return fixture.client->status()->active == std::optional<size_t>{0};
+        }, 100ms));
+        REQUIRE(fixture.client->notice()->generation == active_notice->generation);
+        auto const view = chain->chain().chain_view();
+        REQUIRE(view);
+        auto const block = test::mine_block(view->tip_hash, 2, uint32_t(zulu_time()), 0, {}, 0);
+        std::vector<domain::chain::block> const blocks{block};
+        REQUIRE(chain->organizer().add_headers(test::headers_of(blocks)).headers_added == 1);
+        test::persist_headers(*chain, blocks, 2);
+        test::connect_bodies(*chain, blocks, 2);
+        REQUIRE(fixture.wait_until([&] {
+            return fixture.client->status()->active == std::optional<size_t>{0};
+        }));
+    }
+    REQUIRE_FALSE(fixture.client->status()->probe);
+    if ( ! from_solo) {
+        fixture.eof_after_pending(backup_pool.socket);
+        fixture.eof_after_pending(backup_jds.socket);
+    }
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+}
+
+TEST_CASE("sv2 JD flags valid share refusals and demotes invalid acknowledgements", "[sv2 jd]") {
+    enum class response { channel, sequence, count, malformed_success, trailing_success,
+        refusal_channel, refusal_sequence, malformed_refusal, trailing_refusal, dishonest };
+    auto which = response::channel;
+    SECTION("success names another channel") {}
+    SECTION("success names an unknown sequence") { which = response::sequence; }
+    SECTION("success count disagrees with sequence") { which = response::count; }
+    SECTION("success is truncated") { which = response::malformed_success; }
+    SECTION("success has trailing data") { which = response::trailing_success; }
+    SECTION("refusal names another channel") { which = response::refusal_channel; }
+    SECTION("refusal names an unknown sequence") { which = response::refusal_sequence; }
+    SECTION("refusal is truncated") { which = response::malformed_refusal; }
+    SECTION("refusal has trailing data") { which = response::trailing_refusal; }
+    SECTION("valid share refused on the current accepted job") { which = response::dishonest; }
+    auto chain = started_chain("sv2_jd_bad_share_reply");
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto const configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds, "coinbase-only");
+    fixture.start(configuration, &chain->chain());
+    handshake_upstreams(fixture, false);
+    (void)accept_coinbase_template(fixture.pool, fixture.jds);
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[0].health == jd_health::healthy;
+    }));
+    auto const notice = fixture.client->notice();
+    REQUIRE(notice);
+    fixture.client->observe_share(proof_for(*notice));
+    auto const share = fixture.pool.receive<submit_shares_extended>();
+    // An error for a sequence this attempt did not send is not a refusal.
+    // send() runs the strand, so the capture has to be installed first.
+    std::optional<captured_log> unknown_refusal;
+    if (which == response::refusal_sequence) unknown_refusal.emplace();
+    if (which == response::malformed_success || which == response::malformed_refusal) {
+        auto const type = which == response::malformed_success
+            ? submit_shares_success::message_type : submit_shares_error::message_type;
+        fixture.pool.send_frame(to_data_chunk(message_header{message_header::channel_msg_flag, type, 0}));
+    } else if (which == response::trailing_success || which == response::trailing_refusal) {
+        auto payload = which == response::trailing_success
+            ? to_data_chunk(submit_shares_success{share.channel_id, share.sequence_number, 1, 1})
+            : to_data_chunk(submit_shares_error{share.channel_id, share.sequence_number, "stale-share"});
+        payload.push_back(0);
+        auto const type = which == response::trailing_success
+            ? submit_shares_success::message_type : submit_shares_error::message_type;
+        auto bytes = to_data_chunk(message_header{message_header::channel_msg_flag,
+            type, static_cast<uint32_t>(payload.size())});
+        bytes.insert(bytes.end(), payload.begin(), payload.end());
+        fixture.pool.send_frame(bytes);
+    } else if (which == response::refusal_channel || which == response::refusal_sequence
+        || which == response::dishonest) {
+        fixture.pool.send(submit_shares_error{share.channel_id + (which == response::refusal_channel ? 1u : 0u),
+            share.sequence_number + (which == response::refusal_sequence ? 1u : 0u), "stale-share"});
+    } else {
+        fixture.pool.send(submit_shares_success{share.channel_id + (which == response::channel ? 1u : 0u),
+            share.sequence_number + (which == response::sequence ? 1u : 0u),
+            which == response::count ? 2u : 1u, 1});
+    }
+    if (unknown_refusal) {
+        auto const sequence = share.sequence_number + 1;
+        REQUIRE(fixture.wait_until([&] {
+            return unknown_refusal->count("ignoring share error for unknown sequence "
+                + std::to_string(sequence)) >= 1;
+        }));
+        CHECK_FALSE(fixture.wait_until([&] {
+            return fixture.client->status()->entries[0].health != jd_health::healthy;
+        }, 100ms));
+        REQUIRE(fixture.client->status()->entries[0].health == jd_health::healthy);
+        REQUIRE(fixture.client->status()->active == std::optional<size_t>{0});
+        REQUIRE(unknown_refusal->count("pool refused a valid share") == 0);
+        REQUIRE(unknown_refusal->count("invalid upstream share") == 0);
+        REQUIRE(fixture.result.wait_for(0s) != std::future_status::ready);
+        fixture.client->stop();
+        fixture.await(fixture.result);
+        REQUIRE_NOTHROW(fixture.result.get());
+        return;
+    }
+    fixture.eof(fixture.pool.socket);
+    fixture.eof(fixture.jds.socket);
+    handshake_upstreams(backup_pool, backup_jds, false);
+    (void)accept_coinbase_template(backup_pool, backup_jds, 88);
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->active == std::optional<size_t>{1}
+            && status->entries[1].health == jd_health::healthy;
+    }));
+    auto const failed = fixture.client->status()->entries[0];
+    REQUIRE(failed.health == (which == response::dishonest ? jd_health::dishonest : jd_health::backoff));
+    REQUIRE(failed.last_error.find(which == response::dishonest
+        ? "pool refused a valid share" : "invalid upstream share") != std::string::npos);
+    if (which == response::dishonest) {
+        REQUIRE(failed.retry_at > std::chrono::steady_clock::now());
+    }
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+}
+
+TEST_CASE("sv2 JD accepts a batched share success that counts fewer than the submits it covers", "[sv2 jd]") {
+    auto chain = started_chain("sv2_jd_batched_share_success");
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto const configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds, "coinbase-only");
+    fixture.start(configuration, &chain->chain());
+    handshake_upstreams(fixture, false);
+    (void)accept_coinbase_template(fixture.pool, fixture.jds);
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[0].health == jd_health::healthy;
+    }));
+    auto const notice = fixture.client->notice();
+    REQUIRE(notice);
+    auto proof = proof_for(*notice);
+    fixture.client->observe_share(proof);
+    auto const first = fixture.pool.receive<submit_shares_extended>();
+    ++proof.nonce;
+    fixture.client->observe_share(proof);
+    auto const second = fixture.pool.receive<submit_shares_extended>();
+    ++proof.nonce;
+    fixture.client->observe_share(proof);
+    auto const third = fixture.pool.receive<submit_shares_extended>();
+    auto const channel = first.channel_id;
+    auto const s0 = first.sequence_number;
+    auto const s1 = second.sequence_number;
+    auto const s2 = third.sequence_number;
+    REQUIRE(second.channel_id == channel);
+    REQUIRE(third.channel_id == channel);
+    REQUIRE(s1 == s0 + 1);
+    REQUIRE(s2 == s1 + 1);
+    // sv2-spec 5.3.13: last_sequence_number is the newest correct submit.
+    // The accepted count may be smaller than that prefix. The sum is not checked.
+    captured_log log;
+    fixture.pool.send(submit_shares_success{channel, s2, 2, 2});
+    ++proof.nonce;
+    fixture.client->observe_share(proof);
+    auto const forwarded = fixture.pool.receive<submit_shares_extended>();
+    REQUIRE(forwarded.channel_id == channel);
+    REQUIRE(forwarded.sequence_number == s2 + 1);
+    REQUIRE(forwarded.nonce == proof.nonce);
+    CHECK_FALSE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[0].health != jd_health::healthy;
+    }, 100ms));
+    auto const staying = fixture.client->status();
+    REQUIRE(staying->entries[0].health == jd_health::healthy);
+    REQUIRE(staying->active == std::optional<size_t>{0});
+    REQUIRE(log.count("invalid upstream share") == 0);
+    // A count of 2 accepts the newest submits in the prefix and leaves the
+    // older one, s0, in the refusal record. The tip and this declaration are
+    // still the ones that share was mined on, so its error is a refusal of
+    // current work (sv2-spec 5.3.14), not the stale race.
+    fixture.pool.send(submit_shares_error{channel, s0, "difficulty-too-low"});
+    REQUIRE(fixture.wait_until([&] {
+        return log.count("pool refused a valid share on an accepted job (difficulty-too-low)") >= 1;
+    }));
+    fixture.eof(fixture.pool.socket);
+    fixture.eof(fixture.jds.socket);
+    handshake_upstreams(backup_pool, backup_jds, false);
+    (void)accept_coinbase_template(backup_pool, backup_jds, 88);
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->active == std::optional<size_t>{1}
+            && status->entries[1].health == jd_health::healthy;
+    }));
+    auto const failed = fixture.client->status()->entries[0];
+    REQUIRE(failed.health == jd_health::dishonest);
+    REQUIRE(failed.last_error.find("pool refused a valid share") != std::string::npos);
+    REQUIRE(failed.retry_at > std::chrono::steady_clock::now());
+    REQUIRE(fixture.result.wait_for(0s) != std::future_status::ready);
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+}
+
+TEST_CASE("sv2 JD still refuses a share success with a zero count or a count past its sequence", "[sv2 jd]") {
+    uint32_t count = 0;
+    SECTION("zero count") {}
+    SECTION("count past its sequence") { count = 2; }
+    auto chain = started_chain("sv2_jd_share_success_count");
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto const configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds, "coinbase-only");
+    fixture.start(configuration, &chain->chain());
+    handshake_upstreams(fixture, false);
+    (void)accept_coinbase_template(fixture.pool, fixture.jds);
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[0].health == jd_health::healthy;
+    }));
+    auto const notice = fixture.client->notice();
+    REQUIRE(notice);
+    fixture.client->observe_share(proof_for(*notice));
+    auto const share = fixture.pool.receive<submit_shares_extended>();
+    // Built in share_response as "invalid upstream share " + kind + ": " + detail.
+    char const* const acknowledgement =
+        "invalid upstream share acknowledgement: share success does not match the outstanding submits";
+    captured_log log;
+    fixture.pool.send(submit_shares_success{share.channel_id, share.sequence_number, count, 1});
+    REQUIRE(fixture.wait_until([&] { return log.count(acknowledgement) >= 1; }));
+    fixture.eof(fixture.pool.socket);
+    fixture.eof(fixture.jds.socket);
+    handshake_upstreams(backup_pool, backup_jds, false);
+    (void)accept_coinbase_template(backup_pool, backup_jds, 88);
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->active == std::optional<size_t>{1}
+            && status->entries[1].health == jd_health::healthy;
+    }));
+    auto const failed = fixture.client->status()->entries[0];
+    REQUIRE(failed.health == jd_health::backoff);
+    REQUIRE(failed.last_error == acknowledgement);
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+}
+
+TEST_CASE("sv2 JD bounds unacknowledged shares and a cached flush cannot block failover", "[sv2 jd]") {
+    enum class bound { history, cached, solutions };
+    auto which = bound::history;
+    SECTION("unacknowledged share history is bounded") {}
+    SECTION("cached shares fill the output queue on acceptance") { which = bound::cached; }
+    SECTION("solution burst fills the JDS output queue") { which = bound::solutions; }
+    bool const full = which == bound::solutions;
+    auto chain = started_chain("sv2_jd_share_bounds");
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds,
+        full ? "full-template" : "coinbase-only");
+    configuration.jd.upstreams.back() = upstream(backup_pool, backup_jds, "account.worker", "coinbase-only");
+    configuration.jd.response_timeout_seconds = 600;
+    configuration.jd.max_latency_milliseconds = 600000;
+    fixture.start(configuration, &chain->chain());
+    handshake_upstreams(fixture, full);
+    auto const allocation = fixture.jds.receive<allocate_mining_job_token>();
+    fixture.jds.send(allocate_mining_job_token_success{allocation.request_id,
+        {1, 2, 3}, output_bytes(pool_output_list())});
+    if (full) {
+        auto const declared = fixture.jds.receive<declare_mining_job>();
+        fixture.jds.send(declare_mining_job_success{declared.request_id, {9, 8, 7}});
+    }
+    auto const custom = fixture.pool.receive<set_custom_mining_job>();
+    auto const notice = fixture.client->notice();
+    REQUIRE(notice);
+    auto proof = proof_for(*notice);
+    if (which == bound::cached) {
+        // A single accepted job flushes the cache without waiting for writes.
+        // More than the queue fits must demote the pool instead of blocking.
+        for (uint32_t nonce = 0; nonce < 33; ++nonce) {
+            proof.nonce = nonce;
+            fixture.client->observe_share(proof);
+        }
+        CHECK_FALSE(fixture.wait_until([&] {
+            return fixture.client->status()->entries[0].health == jd_health::backoff;
+        }, 50ms));
+        fixture.pool.send(set_custom_mining_job_success{custom.channel_id, custom.request_id, 77});
+    } else {
+        fixture.pool.send(set_custom_mining_job_success{custom.channel_id, custom.request_id, 77});
+        REQUIRE(fixture.wait_until([&] {
+            return fixture.client->status()->entries[0].health == jd_health::healthy;
+        }));
+        if (which == bound::solutions) {
+            proof.block = true;
+            proof.full_extranonce.resize(32, 0x44);
+            for (uint32_t nonce = 0; nonce < 33; ++nonce) {
+                proof.nonce = nonce;
+                fixture.client->observe_share(proof);
+            }
+        } else {
+            auto const end = std::chrono::steady_clock::now() + 10s;
+            for (uint32_t nonce = 0; nonce < 1024; ++nonce) {
+                REQUIRE(std::chrono::steady_clock::now() < end);
+                proof.nonce = nonce;
+                fixture.client->observe_share(proof);
+                auto const share = fixture.pool.receive<submit_shares_extended>();
+                REQUIRE(share.sequence_number == nonce);
+            }
+            REQUIRE(fixture.client->status()->entries[0].health == jd_health::healthy);
+            ++proof.nonce;
+            fixture.client->observe_share(proof);
+        }
+    }
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[0].health == jd_health::backoff;
+    }));
+    auto const reason = fixture.client->status()->entries[0].last_error;
+    auto const expected = which == bound::cached ? "pool output queue refused a share"
+        : which == bound::solutions ? "JDS output queue refused PushSolution"
+        : "upstream share acknowledgement history exhausted";
+    REQUIRE(reason == expected);
+    handshake_upstreams(backup_pool, backup_jds, false);
+    (void)accept_coinbase_template(backup_pool, backup_jds, 88);
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->active == std::optional<size_t>{1}
+            && status->entries[1].health == jd_health::healthy;
+    }));
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+}
+
+TEST_CASE("sv2 JD changing the coinbase prefix after allocation demotes the entry", "[sv2 jd]") {
+    auto chain = started_chain("sv2_jd_declaration_bounds");
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto const configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds, "coinbase-only");
+    fixture.start(configuration, &chain->chain());
+    handshake_upstreams(fixture, false);
+    auto const allocation = fixture.jds.receive<allocate_mining_job_token>();
+    fixture.jds.send(allocate_mining_job_token_success{allocation.request_id,
+        {1, 2, 3}, output_bytes(pool_output_list())});
+    auto const custom = fixture.pool.receive<set_custom_mining_job>();
+    fixture.pool.send(set_extranonce_prefix{custom.channel_id, data_chunk(8, 0x34)});
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[0].health == jd_health::backoff;
+    }));
+    auto const reason = fixture.client->status()->entries[0].last_error;
+    REQUIRE(reason == "pool changed the extranonce prefix of declared work");
+    handshake_upstreams(backup_pool, backup_jds, false);
+    (void)accept_coinbase_template(backup_pool, backup_jds, 88);
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->active == std::optional<size_t>{1}
+            && status->entries[1].health == jd_health::healthy;
+    }));
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+}
+
+TEST_CASE("sv2 JD ignores proofs for another publication or an incompatible share", "[sv2 jd]") {
+    auto chain = started_chain("sv2_jd_share_owner");
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto const configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds, "coinbase-only");
+    fixture.start(configuration, &chain->chain());
+    handshake_upstreams(fixture, false);
+    (void)accept_coinbase_template(fixture.pool, fixture.jds);
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[0].health == jd_health::healthy;
+    }));
+    auto const original = fixture.client->notice();
+    REQUIRE(original);
+    auto const old_proof = proof_for(*original);
+    fixture.pool.finish_writing();
+    fixture.eof(fixture.pool.socket);
+    fixture.eof(fixture.jds.socket);
+    hash_digest target{};
+    target[0] = 1;
+    handshake_upstreams(backup_pool, backup_jds, false, &target);
+    (void)accept_coinbase_template(backup_pool, backup_jds);
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[1].health == jd_health::healthy;
+    }));
+    auto const replacement = fixture.client->notice();
+    REQUIRE(replacement);
+    REQUIRE(replacement->pooled.work_id != original->pooled.work_id);
+    REQUIRE(replacement->pooled.upstream_channel_id == original->pooled.upstream_channel_id);
+    REQUIRE(replacement->pooled.upstream_extranonce_prefix == original->pooled.upstream_extranonce_prefix);
+    auto proof = proof_for(*replacement);
+    fixture.client->observe_share(proof);
+    auto const first = backup_pool.receive<submit_shares_extended>();
+    ++proof.nonce;
+    fixture.client->observe_share(proof);
+    auto const second = backup_pool.receive<submit_shares_extended>();
+    REQUIRE(second.sequence_number == first.sequence_number + 1);
+    backup_pool.send(submit_shares_success{second.channel_id, second.sequence_number, 2, 2});
+    auto const quiet = fixture.begin_read(backup_pool.socket, 1);
+    fixture.client->observe_share(old_proof);
+    auto wrong_width = proof;
+    wrong_width.upstream_extranonce.pop_back();
+    fixture.client->observe_share(std::move(wrong_width));
+    proof.header_hash.fill(0xff);
+    fixture.client->observe_share(std::move(proof));
+    CHECK_FALSE(fixture.wait_until([&] { return quiet->done; }, 100ms));
+    REQUIRE(fixture.client->status()->entries[1].health == jd_health::healthy);
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
+}
+
+TEST_CASE("sv2 JD slow declarations and share health thresholds advance to the next entry", "[sv2 jd]") {
+    enum class trigger { declaration_latency, share_latency, stale, rejected };
+    auto which = trigger::declaration_latency;
+    SECTION("token allocation exceeds latency limit") {}
+    SECTION("accepted share exceeds latency limit") { which = trigger::share_latency; }
+    SECTION("old tip stale share rate exceeds limit") { which = trigger::stale; }
+    SECTION("old tip rejected share rate exceeds limit") { which = trigger::rejected; }
+    auto chain = started_chain("sv2_jd_health_demotion");
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds, "coinbase-only");
+    configuration.jd.max_latency_milliseconds = 1000;
+    configuration.jd.health_window = 2;
+    configuration.jd.max_stale_percent = which == trigger::stale ? 1 : 100;
+    configuration.jd.max_reject_percent = which == trigger::rejected ? 1 : 100;
+    if (which == trigger::stale || which == trigger::rejected) {
+        configuration.jd.response_timeout_seconds = 600;
+        configuration.jd.max_latency_milliseconds = 600000;
+    }
+    fixture.start(configuration, &chain->chain());
+    handshake_upstreams(fixture, false);
+    if (which == trigger::declaration_latency) {
+        auto const allocation = fixture.jds.receive<allocate_mining_job_token>();
+        auto const delayed_until = std::chrono::steady_clock::now() + 1100ms;
+        REQUIRE(fixture.wait_until([&] {
+            return std::chrono::steady_clock::now() >= delayed_until;
+        }, 2s));
+        fixture.jds.send(allocate_mining_job_token_success{allocation.request_id,
+            {1, 2, 3}, output_bytes(pool_output_list())});
+    } else {
+        (void)accept_coinbase_template(fixture.pool, fixture.jds);
+        REQUIRE(fixture.wait_until([&] {
+            return fixture.client->status()->entries[0].health == jd_health::healthy;
+        }));
+        auto const notice = fixture.client->notice();
+        REQUIRE(notice);
+        auto proof = proof_for(*notice);
+        fixture.client->observe_share(proof);
+        auto const first = fixture.pool.receive<submit_shares_extended>();
+        if (which == trigger::share_latency) {
+            auto const delayed_until = std::chrono::steady_clock::now() + 1100ms;
+            REQUIRE(fixture.wait_until([&] {
+                return std::chrono::steady_clock::now() >= delayed_until;
+            }, 2s));
+            fixture.pool.send(submit_shares_success{first.channel_id, first.sequence_number, 1, 1});
+        } else {
+            ++proof.nonce;
+            fixture.client->observe_share(proof);
+            auto const second = fixture.pool.receive<submit_shares_extended>();
+            auto const view = chain->chain().chain_view();
+            REQUIRE(view);
+            auto const block = test::mine_block(view->tip_hash, 2, uint32_t(zulu_time()), 0, {}, 0);
+            std::vector<domain::chain::block> const blocks{block};
+            REQUIRE(chain->organizer().add_headers(test::headers_of(blocks)).headers_added == 1);
+            test::persist_headers(*chain, blocks, 2);
+            test::connect_bodies(*chain, blocks, 2);
+            auto const reason = which == trigger::stale ? "stale-share" : "pool-rejected";
+            fixture.pool.send(submit_shares_error{first.channel_id, first.sequence_number, reason});
+            CHECK_FALSE(fixture.wait_until([&] {
+                return fixture.client->status()->entries[0].health != jd_health::healthy;
+            }, 100ms));
+            REQUIRE(fixture.client->status()->entries[0].health == jd_health::healthy);
+            fixture.pool.send(submit_shares_error{second.channel_id, second.sequence_number, reason});
+        }
+    }
+    // There can be a new-tip allocation queued before the refusal arrives.
+    // Observe the status transition instead of mistaking that frame for EOF.
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[0].health == jd_health::backoff;
+    }));
+    auto const failed = fixture.client->status()->entries[0];
+    auto const expected = which == trigger::stale ? "stale share rate"
+        : which == trigger::rejected ? "rejected share rate" : "latency";
+    REQUIRE(failed.last_error.find(expected) != std::string::npos);
+    handshake_upstreams(backup_pool, backup_jds, false);
+    (void)accept_coinbase_template(backup_pool, backup_jds, 88);
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status && status->active == std::optional<size_t>{1}
+            && status->entries[1].health == jd_health::healthy;
+    }));
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
 }
 
 TEST_CASE("sv2 JD granted payout outputs are what downstream miners and the pool see", "[sv2 jd]") {
@@ -1936,10 +3209,12 @@ TEST_CASE("sv2 JD full-template stops on a JDS without BCH large templates and o
     }
     fixture.await(fixture.ready);
     REQUIRE_THROWS_AS(fixture.ready.get(), std::system_error);
-    fixture.await(fixture.result);
-    REQUIRE_NOTHROW(fixture.result.get());
     fixture.eof(fixture.pool.socket);
     fixture.eof(fixture.jds.socket);
+    // The failed entry is demoted; the client stays on solo until stopped.
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
     CHECK_FALSE(fixture.wait_until([&] { return accepted->done; }, 300ms));
     fixture.jds.acceptor.cancel();
     REQUIRE(fixture.wait_until([&] { return accepted->done; }));
@@ -1987,9 +3262,10 @@ TEST_CASE("sv2 JD sets a new JDS connection up in full-template after a coinbase
             {large_templates_extension}, {}}));
         fixture.await(fixture.ready);
         REQUIRE_THROWS_AS(fixture.ready.get(), std::system_error);
+        fixture.eof(fixture.pool.socket);
+        fixture.client->stop();
         fixture.await(fixture.result);
         REQUIRE_NOTHROW(fixture.result.get());
-        fixture.eof(fixture.pool.socket);
         return;
     }
     send_encrypted(fixture, again, transport, frame(request_extensions_success{extensions.request_id,
@@ -1997,9 +3273,10 @@ TEST_CASE("sv2 JD sets a new JDS connection up in full-template after a coinbase
     fixture.await(fixture.ready);
     REQUIRE_NOTHROW(fixture.ready.get());
     fixture.pool.finish_writing();
+    fixture.eof(fixture.pool.socket);
+    fixture.client->stop();
     fixture.await(fixture.result);
     REQUIRE_NOTHROW(fixture.result.get());
-    fixture.eof(fixture.pool.socket);
 }
 
 TEST_CASE("sv2 JD closes both upstreams on a JDS frame of an extension it did not grant", "[sv2 jd]") {
@@ -2024,10 +3301,11 @@ TEST_CASE("sv2 JD closes both upstreams on a JDS frame of an extension it did no
     SECTION("BCH large templates") {
         fixture.jds.send(allocate_mining_job_token_coinbase_outputs{1, {1}});
     }
-    fixture.await(fixture.result);
-    REQUIRE_NOTHROW(fixture.result.get());
     fixture.eof(fixture.pool.socket);
     fixture.eof(fixture.jds.socket);
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
 }
 
 TEST_CASE("sv2 JD stale payout notice allocates a new token before declaring", "[sv2 jd]") {
@@ -2500,7 +3778,7 @@ TEST_CASE("sv2 JD ignores a share error for a replaced declaration", "[sv2 jd]")
     fixture.pool.send(submit_shares_error{forwarded.channel_id,
         forwarded.sequence_number, "replaced-job"});
     REQUIRE(fixture.wait_until([&] {
-        return log.count("ignoring stale share error replaced-job for sequence 0") >= 1;
+        return log.count("stale share error replaced-job for sequence 0 on a replaced declaration") >= 1;
     }));
     REQUIRE(log.count("pool refused a valid share") == 0);
 
@@ -2516,10 +3794,104 @@ TEST_CASE("sv2 JD ignores a share error for a replaced declaration", "[sv2 jd]")
     REQUIRE(again.nonce == nonce);
 }
 
+TEST_CASE("sv2 JD demotes an entry when a replaced declaration's share error fills the stale window", "[sv2 jd]") {
+    auto chain = started_chain("sv2_jd_stale_window");
+    client_fixture fixture;
+    auto configuration = settings(fixture.pool, fixture.jds);
+    // The accepted declaration has to survive connect_bodies, which publishes
+    // the tip that replaces it. This test does not wait that deadline out.
+    configuration.jd.response_timeout_seconds = 30;
+    // The default window is 20, so one stale sample returns before the rate
+    // check. One sample is the whole window, and one percent is under it.
+    configuration.jd.health_window = 1;
+    configuration.jd.max_stale_percent = 1;
+    // The hold has to outlast the close observed below. The default retry
+    // could open this entry again while that read is still running.
+    configuration.jd.retry_initial_seconds = 3600;
+    configuration.jd.retry_max_seconds = 3600;
+    provider_run provider(fixture, configuration, chain);
+    handshake_upstreams(fixture, true);
+    miner_link miner(fixture, provider.port);
+    auto const first = declare_local_template(fixture, miner, true);
+    fixture.pool.send(set_custom_mining_job_success{first.custom.channel_id,
+        first.custom.request_id, 77});
+
+    data_chunk const first_extranonce(miner.opened.extranonce_size, 0x5a);
+    auto const first_nonce = find_nonce(first.pooled, first_extranonce, false);
+    fixture.write(miner.socket, frame(submit_shares_extended{miner.opened.channel_id, 1,
+        first.pooled.job.job_id, first_nonce, first.pooled.prev.ntime_start,
+        first.pooled.job.version, first_extranonce}));
+    auto const forwarded = fixture.pool.receive<submit_shares_extended>();
+    REQUIRE(forwarded.channel_id == 7);
+    REQUIRE(forwarded.sequence_number == 0);
+    REQUIRE(forwarded.job_id == 77);
+    fixture.pool.send(submit_shares_success{forwarded.channel_id,
+        forwarded.sequence_number, 1, 1});
+
+    auto const block = test::mine_block(first.pooled.prev.prev_hash, 2,
+        uint32_t(zulu_time()), 0, {}, 0);
+    std::vector<domain::chain::block> const blocks{block};
+    REQUIRE(chain->organizer().add_headers(test::headers_of(blocks)).headers_added == 1);
+    test::persist_headers(*chain, blocks, 2);
+    test::connect_bodies(*chain, blocks, 2);
+    auto const view = chain->chain().chain_view();
+    REQUIRE(view);
+    REQUIRE(view->tip_hash == block.hash());
+
+    auto const allocation = fixture.jds.receive<allocate_mining_job_token>();
+    REQUIRE(allocation.request_id != first.custom.request_id);
+    fixture.jds.send(allocate_mining_job_token_success{allocation.request_id,
+        {1, 2, 3}, output_bytes(pool_output_list())});
+    auto const declaration = fixture.jds.receive<declare_mining_job>();
+    REQUIRE(declaration.request_id == allocation.request_id);
+    fixture.jds.send(provide_missing_transactions{declaration.request_id, {}});
+    auto const supplied = fixture.jds.receive<provide_missing_transactions_success>();
+    REQUIRE(supplied.request_id == declaration.request_id);
+    REQUIRE(supplied.transaction_list.empty());
+    fixture.jds.send(declare_mining_job_success{declaration.request_id, {9, 8, 7}});
+    auto const custom = fixture.pool.receive<set_custom_mining_job>();
+    REQUIRE(custom.channel_id == 7);
+    REQUIRE(custom.request_id == allocation.request_id);
+    REQUIRE(custom.prev_hash == block.hash());
+
+    std::optional<downstream_work> accepted_work;
+    for (int attempt = 0; attempt < 3 && ! accepted_work; ++attempt) {
+        auto const job = miner.next();
+        if (pays(coinbase_from(job), pool_script(), 2) && job.prev.prev_hash == block.hash()) {
+            accepted_work = job;
+        }
+    }
+    REQUIRE(accepted_work);
+    constexpr uint32_t accepted_job_id = 91;
+    fixture.pool.send(set_custom_mining_job_success{custom.channel_id,
+        custom.request_id, accepted_job_id});
+
+    // The success above filled the window with one accepted sample. This error
+    // replaces that sample. The share belongs to the declaration just replaced,
+    // so the sample is stale, and one stale sample is over the one percent cap.
+    captured_log log;
+    fixture.pool.send(submit_shares_error{forwarded.channel_id,
+        forwarded.sequence_number, "replaced-job"});
+    REQUIRE(fixture.wait_until([&] {
+        return log.count("Entry 1 backoff: upstream stale share rate exceeded threshold") >= 1;
+    }));
+    REQUIRE(log.count("stale share error replaced-job for sequence 0 on a replaced declaration") >= 1);
+    REQUIRE(log.count("pool refused a valid share") == 0);
+    REQUIRE(log.count("upstream rejected share rate exceeded threshold") == 0);
+    fixture.eof(fixture.pool.socket);
+    fixture.eof(fixture.jds.socket);
+    require_no_immediate_retry(fixture);
+    REQUIRE(provider.result.wait_for(0s) != std::future_status::ready);
+}
+
 TEST_CASE("sv2 JD falls back when the pool rejects a share on the accepted declaration", "[sv2 jd]") {
     auto chain = started_chain("sv2_jd_share_refused");
     client_fixture fixture;
     auto configuration = settings(fixture.pool, fixture.jds);
+    // The refusal flags the pool and holds it. The client stays up on solo.
+    configuration.jd.retry_initial_seconds = 3600;
+    configuration.jd.retry_max_seconds = 3600;
+    configuration.jd.authority_hold_seconds = 3600;
     std::string error;
     auto const payout = node::mining::payout_from_address(configuration.mining.address,
         domain::config::network::regtest, error);
@@ -2547,6 +3919,7 @@ TEST_CASE("sv2 JD falls back when the pool rejects a share on the accepted decla
     fixture.eof(fixture.pool.socket);
     fixture.eof(fixture.jds.socket);
     require_no_reconnect(fixture);
+    REQUIRE(provider.result.wait_for(0s) != std::future_status::ready);
 }
 
 TEST_CASE("sv2 JD applies a SetTarget that crosses SetCustomMiningJob to the custom job", "[sv2 jd]") {
@@ -2687,6 +4060,10 @@ TEST_CASE("sv2 JD closes on a malformed or misaddressed share reply", "[sv2 jd]"
     auto chain = started_chain(tag);
     client_fixture fixture;
     auto configuration = settings(fixture.pool, fixture.jds);
+    // A malformed reply fails this attempt. The retry must not fall inside the test.
+    configuration.jd.retry_initial_seconds = 3600;
+    configuration.jd.retry_max_seconds = 3600;
+    configuration.jd.authority_hold_seconds = 3600;
     std::string error;
     auto const payout = node::mining::payout_from_address(configuration.mining.address,
         domain::config::network::regtest, error);
@@ -2711,78 +4088,7 @@ TEST_CASE("sv2 JD closes on a malformed or misaddressed share reply", "[sv2 jd]"
     fixture.eof(fixture.pool.socket);
     fixture.eof(fixture.jds.socket);
     require_no_reconnect(fixture);
-}
-
-TEST_CASE("sv2 JD falls back when the pool changes the extranonce prefix of declared work", "[sv2 jd]") {
-    bool group = false;
-    SECTION("channel prefix") {}
-    SECTION("group prefix") { group = true; }
-    auto chain = started_chain(group ? "sv2_jd_prefix_group" : "sv2_jd_prefix_channel");
-    client_fixture fixture;
-    auto configuration = settings(fixture.pool, fixture.jds);
-    std::string error;
-    auto const payout = node::mining::payout_from_address(configuration.mining.address,
-        domain::config::network::regtest, error);
-    REQUIRE(payout);
-    provider_run provider(fixture, configuration, chain);
-    handshake_upstreams(fixture, true);
-    miner_link miner(fixture, provider.port);
-    auto const declared = declare_local_template(fixture, miner, true);
-
-    // accept() stored an 8-byte prefix of 0x12 and an extranonce size of 8.
-    // Eight bytes of 0x34 still fit (8 + 8 <= 32) and are not that prefix.
-    data_chunk const prefix(8, 0x34);
-    captured_log log;
-    fixture.pool.send(set_extranonce_prefix{group ? uint32_t{8} : uint32_t{7}, prefix});
-    if ( ! group) {
-        require_solo_again(miner, declared.pooled, payout->script);
-        REQUIRE(fixture.wait_until([&] {
-            return log.count("pool changed the extranonce prefix of declared work") >= 1;
-        }));
-        fixture.eof(fixture.pool.socket);
-        fixture.eof(fixture.jds.socket);
-        require_no_reconnect(fixture);
-        return;
-    }
-
-    // A prefix addressed to the group is ignored, so this declaration keeps
-    // the prefix it was built with and neither upstream closes.
-    auto pool_quiet = fixture.begin_read(fixture.pool.socket, 1);
-    auto jds_quiet = fixture.begin_read(fixture.jds.socket, 1);
-    auto miner_quiet = fixture.begin_read(miner.socket, 1);
-    REQUIRE_FALSE(fixture.wait_until([&] {
-        return pool_quiet->done || jds_quiet->done || miner_quiet->done;
-    }, 300ms));
-    REQUIRE(log.count("pool changed the extranonce prefix of declared work") == 0);
-    // Cancel so the next read on each socket starts at a frame boundary.
-    std::error_code cancel_error;
-    fixture.pool.socket.cancel(cancel_error);
-    REQUIRE_FALSE(cancel_error);
-    fixture.jds.socket.cancel(cancel_error);
-    REQUIRE_FALSE(cancel_error);
-    miner.socket.cancel(cancel_error);
-    REQUIRE_FALSE(cancel_error);
-    REQUIRE(fixture.wait_until([&] {
-        return pool_quiet->done && jds_quiet->done && miner_quiet->done;
-    }));
-
-    // The custom job is still in flight. Accepting it and forwarding a share
-    // is the declaration staying up after the ignored prefix.
-    fixture.pool.send(set_custom_mining_job_success{declared.custom.channel_id,
-        declared.custom.request_id, 77});
-    data_chunk const extranonce(miner.opened.extranonce_size, 0x5a);
-    auto const nonce = find_nonce(declared.pooled, extranonce, false);
-    fixture.write(miner.socket, frame(submit_shares_extended{miner.opened.channel_id, 1,
-        declared.pooled.job.job_id, nonce, declared.pooled.prev.ntime_start,
-        declared.pooled.job.version, extranonce}));
-    auto const local = receive_plain<submit_shares_success>(fixture, miner.socket);
-    REQUIRE(local.channel_id == miner.opened.channel_id);
-    auto const forwarded = fixture.pool.receive<submit_shares_extended>();
-    REQUIRE(forwarded.channel_id == 7);
-    REQUIRE(forwarded.sequence_number == 0);
-    REQUIRE(forwarded.job_id == 77);
-    REQUIRE(forwarded.nonce == nonce);
-    REQUIRE(log.count("pool changed the extranonce prefix of declared work") == 0);
+    REQUIRE(provider.result.wait_for(0s) != std::future_status::ready);
 }
 
 TEST_CASE("sv2 JD pushes a block found before DeclareMiningJob.Success once", "[sv2 jd]") {
@@ -2850,7 +4156,7 @@ TEST_CASE("sv2 JD pushes a block found before DeclareMiningJob.Success once", "[
     fixture.pool.send(submit_shares_error{forwarded.channel_id, forwarded.sequence_number,
         "invalid-job-id"});
     REQUIRE(fixture.wait_until([&] {
-        return log.count("ignoring share error invalid-job-id for the block found by sequence 0") >= 1;
+        return log.count("share error invalid-job-id for the block found by sequence 0 counts as stale") >= 1;
     }));
     REQUIRE(log.count("pool refused a valid share") == 0);
     expect_idle(fixture, fixture.jds.socket);
@@ -2928,26 +4234,15 @@ TEST_CASE("sv2 JD pushes a block only for the declaration it was mined on", "[sv
     auto const latest = declare();
     REQUIRE(latest->pooled.generation != older->pooled.generation);
 
-    auto const& mined = current ? latest->pooled : older->pooled;
-    node::mining::pool_proof proof;
-    proof.generation = mined.generation;
-    proof.prev_hash = mined.tmpl.previous_block_hash;
-    proof.upstream_extranonce.assign(mined.upstream_extranonce_size, 0x44);
-    proof.full_extranonce = mined.upstream_extranonce_prefix;
+    auto const& mined = current ? *latest : *older;
+    auto proof = proof_for(mined);
+    proof.full_extranonce = mined.pooled.upstream_extranonce_prefix;
     proof.full_extranonce.insert(proof.full_extranonce.end(),
         proof.upstream_extranonce.begin(), proof.upstream_extranonce.end());
-    proof.version = mined.tmpl.version;
-    proof.ntime = mined.tmpl.current_time;
     proof.nonce = 5;
-    proof.bits = mined.tmpl.bits;
     proof.block = true;
-    captured_log log;
     fixture.client->observe_share(proof);
     if ( ! current) {
-        REQUIRE(fixture.wait_until([&] {
-            return log.count("Block from replaced declaration "
-                + std::to_string(mined.generation) + " is submitted locally, not to the JDS") >= 1;
-        }));
         expect_idle(fixture, fixture.jds.socket);
         return;
     }
@@ -2960,7 +4255,6 @@ TEST_CASE("sv2 JD pushes a block only for the declaration it was mined on", "[sv
     REQUIRE(pushed.version == proof.version);
     REQUIRE(fixture.jds.frames.empty());
     expect_idle(fixture, fixture.jds.socket);
-    REQUIRE(log.count("is submitted locally, not to the JDS") == 0);
 }
 
 TEST_CASE("sv2 JD pushes a block whose share misses a harder downstream target", "[sv2 jd]") {
@@ -3250,7 +4544,8 @@ TEST_CASE("sv2 JD keeps mining after the pool refuses a hash rate update", "[sv2
         auto const changed = fixture.pool.receive<update_channel>();
         REQUIRE(changed.channel_id == 7);
         REQUIRE(changed.nominal_hash_rate == 2000.f);
-        REQUIRE(log.count("continuing solo mining") == 0);
+        // Every ended attempt logs its entry's retry hold.
+        REQUIRE(log.count("retry hold") == 0);
         return;
     }
 
@@ -3377,4 +4672,99 @@ TEST_CASE("sv2 JD verify node disagreement or refusal closes every upstream", "[
     CHECK_FALSE(pending->done);
     solo_job(fixture, provider.port, solo->script);
     require_no_reconnect(fixture);
+}
+
+TEST_CASE("sv2 JD reports the hash rate from the active pair, and from a probe once it takes over", "[sv2 jd]") {
+    // Only the active pair's pool is sent shares, so only it is told the sum.
+    auto chain = started_chain("sv2_jd_probe_rate");
+    client_fixture fixture;
+    fake_upstream backup_pool(fixture, 6);
+    fake_upstream backup_jds(fixture, 7);
+    auto configuration = settings(fixture.pool, fixture.jds, backup_pool, backup_jds, "coinbase-only");
+    configuration.jd.retry_initial_seconds = 1;
+    configuration.jd.probe_interval_seconds = 1;
+    configuration.jd.recovery_hold_seconds = 1;
+    fixture.start(configuration, &chain->chain());
+    handshake_upstreams(fixture, false);
+    (void)accept_coinbase_template(fixture.pool, fixture.jds);
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[0].health == jd_health::healthy;
+    }));
+    fixture.pool.finish_writing();
+    fixture.eof(fixture.pool.socket);
+    fixture.eof(fixture.jds.socket);
+
+    // The backup is started as the active pair, so its channel opens with the sum.
+    fixture.client->observe_hash_rate(1, 1500.);
+    backup_pool.handshake();
+    backup_jds.handshake();
+    (void)backup_pool.receive<setup_connection>();
+    (void)backup_jds.receive<setup_connection>();
+    backup_jds.send(setup_connection_success{2, 0});
+    auto const backup_jds_extensions = backup_jds.receive<request_extensions>();
+    backup_jds.send(request_extensions_error{backup_jds_extensions.request_id, {}, {}});
+    backup_pool.send(setup_connection_success{2, mining_flag_requires_extended_channels});
+    auto const backup_pool_extensions = backup_pool.receive<request_extensions>();
+    backup_pool.send(request_extensions_success{backup_pool_extensions.request_id,
+        {large_templates_extension}});
+    auto const active_open = backup_pool.receive<open_extended_mining_channel>();
+    REQUIRE(active_open.nominal_hash_rate == 1500.f);
+    backup_pool.send(open_extended_mining_channel_success{active_open.request_id, 7,
+        active_open.max_target, jd_session::min_extranonce_size, data_chunk(8, 0x12), 8});
+    (void)accept_coinbase_template(backup_pool, backup_jds, 88);
+    REQUIRE(fixture.wait_until([&] {
+        auto const status = fixture.client->status();
+        return status->active == std::optional<size_t>{1}
+            && status->entries[1].health == jd_health::healthy;
+    }));
+
+    // The first entry returns as a probe. Its channel opens with zero.
+    fixture.pool.accept_again();
+    fixture.jds.accept_again();
+    fixture.setup();
+    (void)fixture.jds.receive<setup_connection>();
+    fixture.jds.send(setup_connection_success{2, 0});
+    auto const probe_jds_extensions = fixture.jds.receive<request_extensions>();
+    fixture.jds.send(request_extensions_error{probe_jds_extensions.request_id, {}, {}});
+    auto const probe_open = fixture.open();
+    REQUIRE(probe_open.nominal_hash_rate == 0.f);
+    fixture.accept(probe_open);
+    REQUIRE(fixture.client->status()->probe == std::optional<size_t>{0});
+    // A change while it probes goes to the active pair only.
+    fixture.client->observe_hash_rate(2, 500.);
+    REQUIRE(backup_pool.receive<update_channel>().nominal_hash_rate == 2000.f);
+    auto const token = fixture.jds.receive<allocate_mining_job_token>();
+    fixture.jds.send(allocate_mining_job_token_success{token.request_id,
+        {1, 2, 3}, output_bytes(pool_output_list())});
+    // An UpdateChannel from the probe would arrive before its custom job.
+    auto const custom = fixture.pool.receive<set_custom_mining_job>();
+    fixture.pool.send(set_custom_mining_job_success{custom.channel_id, custom.request_id, 99});
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->entries[0].healthy_since.has_value();
+    }));
+    auto const hold_end = *fixture.client->status()->entries[0].healthy_since + 1s;
+    REQUIRE(fixture.wait_until([&] { return std::chrono::steady_clock::now() >= hold_end; }, 2s));
+
+    // A connected tip is the job boundary where the probe takes over and sends
+    // the current sum at once.
+    auto const view = chain->chain().chain_view();
+    REQUIRE(view);
+    auto const block = test::mine_block(view->tip_hash, 2, uint32_t(zulu_time()), 0, {}, 0);
+    std::vector<domain::chain::block> const blocks{block};
+    REQUIRE(chain->organizer().add_headers(test::headers_of(blocks)).headers_added == 1);
+    test::persist_headers(*chain, blocks, 2);
+    test::connect_bodies(*chain, blocks, 2);
+    REQUIRE(fixture.wait_until([&] {
+        return fixture.client->status()->active == std::optional<size_t>{0};
+    }));
+    auto const promoted = fixture.pool.receive<update_channel>();
+    REQUIRE(promoted.channel_id == 7);
+    REQUIRE(promoted.nominal_hash_rate == 2000.f);
+    REQUIRE(promoted.max_target == probe_open.max_target);
+    fixture.eof_after_pending(backup_pool.socket);
+    fixture.eof_after_pending(backup_jds.socket);
+    // Each pair's reporter ends with it, so the client joins both and returns.
+    fixture.client->stop();
+    fixture.await(fixture.result);
+    REQUIRE_NOTHROW(fixture.result.get());
 }

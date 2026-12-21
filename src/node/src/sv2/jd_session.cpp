@@ -177,12 +177,12 @@ std::optional<update_channel> jd_session::hash_rate_update() {
     return update_channel{channel_->channel_id, hash_rate_, open_max_target()};
 }
 
-jd_session::result jd_session::fail(std::string error) {
+jd_session::result jd_session::fail(std::string error, bool incompatible) {
     state_ = state::closed;
     channel_.reset();
     suffix_.reset();
     error_ = std::move(error);
-    return {{}, true, false, error_};
+    return {{}, true, false, error_, incompatible};
 }
 
 jd_session::result jd_session::process_setup(message_header const& header, byte_span payload) {
@@ -202,15 +202,16 @@ jd_session::result jd_session::process_setup(message_header const& header, byte_
             full_template_required_ = true;
             return out;
         }
-        return fail(std::move(reason));
+        return fail(std::move(reason), true);
     }
     if (header.msg_type != setup_connection_success::message_type) {
         return fail("unexpected upstream setup message");
     }
     auto const success = parse<setup_connection_success>(payload);
-    if ( ! success || success->used_version != 2) return fail("invalid upstream setup version");
+    if ( ! success) return fail("malformed upstream setup success");
+    if (success->used_version != 2) return fail("invalid upstream setup version", true);
     uint32_t const allowed = peer_ == jd_peer::mining ? mining_flag_requires_extended_channels : 0;
-    if ((success->flags & ~allowed) != 0) return fail("unsupported upstream setup flags");
+    if ((success->flags & ~allowed) != 0) return fail("unsupported upstream setup flags", true);
     if (peer_ == jd_peer::declaration && ! negotiate_extensions_) {
         // The previous connection already sent RequestExtensions and was closed
         // when that response did not arrive. This one must not send it again.
@@ -438,6 +439,16 @@ jd_session::result jd_session::process_mining(message_header const& header, byte
                 return fail("invalid upstream channel close");
             }
             return fail("upstream closed extended channel");
+        }
+        case channel_endpoint_changed::message_type: {
+            // A proxy in front of the pool moved this channel. The Mining
+            // connection negotiates no extensions, so the channel has no
+            // extension state to reset and keeps its work.
+            auto const message = parse<channel_endpoint_changed>(payload);
+            if ( ! message || ! matches_channel(message->channel_id)) {
+                return fail("invalid upstream channel endpoint change");
+            }
+            break;
         }
         case update_channel_error::message_type: {
             auto const message = parse<update_channel_error>(payload);

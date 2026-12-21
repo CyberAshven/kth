@@ -8,6 +8,7 @@
 #include <chrono>
 #include <exception>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -19,7 +20,9 @@
 #include <asio/buffer.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/connect.hpp>
+#include <asio/detached.hpp>
 #include <asio/experimental/awaitable_operators.hpp>
+#include <asio/experimental/channel.hpp>
 #include <asio/ip/tcp.hpp>
 #include <asio/post.hpp>
 #include <asio/read.hpp>
@@ -27,9 +30,17 @@
 #include <asio/use_awaitable.hpp>
 #include <asio/write.hpp>
 
+#include <kth/infrastructure/config/authority.hpp>
 #include <kth/infrastructure/utility/byte_reader.hpp>
 #include <kth/node/detail/scope_action.hpp>
+#if defined(KTH_WITH_I2P)
+#include <kth/network/sam.hpp>
+#endif
+#if defined(KTH_WITH_SOCKS5)
+#include <kth/network/socks5.hpp>
+#endif
 #include <kth/node/sv2/framing.hpp>
+#include <kth/node/sv2/jd_settings.hpp>
 #include <kth/node/sv2/noise.hpp>
 #include <kth/node/sv2/noise_credentials.hpp>
 
@@ -76,13 +87,14 @@ size_t wire_size(data_chunk const& frame) {
 
 jd_connection::jd_connection(::asio::any_io_executor executor, std::string host,
     uint16_t port, hash_digest authority, std::chrono::milliseconds timeout,
-    ::asio::any_io_executor handshakes)
+    ::asio::any_io_executor handshakes, jd_route route)
     : owner_(::asio::make_strand(executor))
     , handshakes_(handshakes ? std::move(handshakes) : std::move(executor))
     , host_(std::move(host))
     , port_(port)
     , authority_(authority)
     , timeout_(timeout)
+    , route_(std::move(route))
     , outgoing_(owner_, max_queued_frames)
     , stopping_(owner_, 1)
 {}
@@ -121,6 +133,10 @@ void jd_connection::allow_large_frames() {
     receive_cap_ = u24_max;
 }
 
+bool jd_connection::authentication_failed() const {
+    return authentication_failed_;
+}
+
 ::asio::awaitable<std::string> jd_connection::run(
     std::function<bool()> ready, std::function<bool(data_chunk)> received) {
     if (started_.exchange(true)) co_return "upstream connection already started";
@@ -153,24 +169,86 @@ void jd_connection::allow_large_frames() {
         stopping_.close();
     };
     detail::scope_action cleanup([&] { close("upstream stopped"); }, true);
-    if (host_.empty() || host_.size() > 255 || port_ == 0
+    // An I2P stream has no port; every other upstream has one.
+    if (host_.empty() || host_.size() > 255 || (port_ == 0) != jd_i2p_host(host_)
         || timeout_.count() <= 0 || timeout_ > std::chrono::minutes(10)) {
         co_return "invalid upstream connection settings";
     }
 
     std::optional<noise_transport> transport;
     auto exchange = [&]() -> ::asio::awaitable<bool> {
-        auto [resolve_error, endpoints] = co_await resolver.async_resolve(host_,
-            std::to_string(port_), ::asio::as_tuple(::asio::use_awaitable));
-        if (resolve_error) {
-            reason = "upstream address resolution failed";
+        if (jd_i2p_host(host_)) {
+#if defined(KTH_WITH_I2P)
+            if ( ! route_.i2p) {
+                reason = "an .i2p upstream needs net.i2psam";
+                co_return false;
+            }
+            auto const peer = infrastructure::config::authority::parse_from(host_, port_);
+            if ( ! peer || ! peer->is_i2p()) {
+                reason = "invalid upstream connection settings";
+                co_return false;
+            }
+            // The session builds its tunnels after the node starts. Its wait
+            // ends only when it is up or stopped, so it runs on its own, and
+            // this connection takes its answer only within the startup
+            // deadline below.
+            auto const up = std::make_shared<::asio::experimental::channel<
+                void(std::error_code, bool)>>(owner_, 1);
+            ::asio::co_spawn(owner_, [session = route_.i2p, up]() -> ::asio::awaitable<void> {
+                auto const waited = co_await session->wait_ready();
+                (void)up->try_send(std::error_code{}, waited.has_value());
+            }, ::asio::detached);
+            auto [wait_error, session_up] = co_await up->async_receive(
+                ::asio::as_tuple(::asio::use_awaitable));
+            if (wait_error || ! session_up) {
+                reason = "upstream stopped";
+                co_return false;
+            }
+            auto stream = co_await route_.i2p->connect(*peer, route_.i2p_dial_timeout);
+            if ( ! stream) {
+                reason = "upstream connection through I2P failed";
+                co_return false;
+            }
+            socket = std::move(*stream);
+#else
+            // Only a SAM session reaches an I2P destination, and a build
+            // without the feature has none: the parser refuses net.i2psam.
+            reason = "an .i2p upstream needs net.i2psam";
             co_return false;
-        }
-        auto [connect_error, endpoint] = co_await ::asio::async_connect(socket, endpoints,
-            ::asio::as_tuple(::asio::use_awaitable));
-        if (connect_error) {
-            reason = "upstream connection failed";
+#endif
+        } else if ( ! route_.proxy.empty()) {
+#if defined(KTH_WITH_SOCKS5)
+            // The proxy resolves the name. A local lookup would tell a DNS
+            // server which pool this node mines for.
+            auto proxied = co_await network::async_socks5_connect(owner_, route_.proxy,
+                host_, port_, route_.proxy_randomize, route_.proxy_dial_timeout);
+            if ( ! proxied) {
+                reason = "upstream connection through the proxy failed";
+                co_return false;
+            }
+            socket = std::move(*proxied);
+#else
+            // A build without the proxy client never goes around the proxy
+            // it was given: the parser refuses net.proxy in such a build.
+            reason = "upstream connection through the proxy failed";
             co_return false;
+#endif
+        } else if (jd_onion_host(host_)) {
+            reason = "an .onion upstream needs net.proxy";
+            co_return false;
+        } else {
+            auto [resolve_error, endpoints] = co_await resolver.async_resolve(host_,
+                std::to_string(port_), ::asio::as_tuple(::asio::use_awaitable));
+            if (resolve_error) {
+                reason = "upstream address resolution failed";
+                co_return false;
+            }
+            auto [connect_error, endpoint] = co_await ::asio::async_connect(socket, endpoints,
+                ::asio::as_tuple(::asio::use_awaitable));
+            if (connect_error) {
+                reason = "upstream connection failed";
+                co_return false;
+            }
         }
 
         auto const ephemeral = co_await off_strand(handshakes_, owner_,
@@ -204,14 +282,23 @@ void jd_connection::allow_large_frames() {
                 return initiator.finish(response);
             });
         if ( ! keys) {
+            // Only an answer that was read and failed its checks says anything
+            // about who answered. A server that stays silent or closes early
+            // has shown nothing: a pool that is restarting or overloaded does
+            // that, and so does any slow link.
+            authentication_failed_ = true;
             reason = "upstream Noise authentication failed";
             co_return false;
         }
         transport.emplace(*keys, true, max_payload_size);
         co_return true;
     };
+    // A stream through Tor or I2P gets its dial allowance first; a direct
+    // connection keeps the one deadline it had.
+    auto const dial_allowance = jd_i2p_host(host_) ? route_.i2p_dial_timeout
+        : ! route_.proxy.empty() ? route_.proxy_dial_timeout : std::chrono::milliseconds(0);
     ::asio::steady_timer deadline(owner_);
-    deadline.expires_after(timeout_);
+    deadline.expires_after(timeout_ + dial_allowance);
     auto startup_timeout = [&]() -> ::asio::awaitable<void> {
         auto [error] = co_await deadline.async_wait(::asio::as_tuple(::asio::use_awaitable));
         if ( ! error) {
@@ -281,6 +368,7 @@ void jd_connection::allow_large_frames() {
                 }
             }
             if ( ! fed.status) {
+                authentication_failed_ = true;
                 close("upstream encrypted frame refused");
                 co_return;
             }
