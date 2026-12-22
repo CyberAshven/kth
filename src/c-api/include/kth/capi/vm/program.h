@@ -10,6 +10,7 @@
 #include <kth/capi/primitives.h>
 #include <kth/capi/visibility.h>
 #include <kth/capi/chain/script_flags.h>
+#include <kth/capi/domain/chain/sighash_cache.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -108,6 +109,10 @@ kth_transaction_const_t kth_vm_program_transaction(kth_program_const_t self);
 KTH_EXPORT
 kth_script_execution_context_const_t kth_vm_program_context(kth_program_const_t self);
 
+/** @return Borrowed `kth_operation_list_const_t` view into `self`. Do not destruct; the parent object retains ownership. Invalidated by any mutation of `self`. */
+KTH_EXPORT
+kth_operation_list_const_t kth_vm_program_operations(kth_program_const_t self);
+
 /** @return Borrowed `kth_script_const_t` view into `self`. Do not destruct; the parent object retains ownership. Invalidated by any mutation of `self`. */
 KTH_EXPORT
 kth_script_const_t kth_vm_program_get_script(kth_program_const_t self);
@@ -140,6 +145,13 @@ kth_bool_t kth_vm_program_closed(kth_program_const_t self);
 
 KTH_EXPORT
 kth_bool_t kth_vm_program_succeeded(kth_program_const_t self);
+
+
+// Setters
+
+/** @param shared Borrowed input; may be NULL. Not copied: the resulting object keeps a reference, so `shared` must outlive it. So does every program created from it, with `kth_vm_program_construct_from_script_program`, `kth_vm_program_construct_from_script_program_move` or `kth_vm_program_copy`: it must outlive those too. */
+KTH_EXPORT
+void kth_vm_program_set_sighash_cache(kth_program_mut_t self, kth_sighash_cache_mut_t shared);
 
 
 // Predicates

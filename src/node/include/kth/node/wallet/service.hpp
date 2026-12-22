@@ -5,6 +5,10 @@
 #ifndef KTH_NODE_WALLET_SERVICE_HPP
 #define KTH_NODE_WALLET_SERVICE_HPP
 
+#if ! defined(KTH_WITH_WALLET)
+#error "Wallet support is an optional feature: build with the Conan options neutrino=True and wallet=True."
+#endif
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -34,12 +38,12 @@ struct block_chain;
 
 namespace kth::node::wallet {
 
-// Wallet support in the node. One set of calls, answered from the node's own
-// chain on a full node, and from peers when the node holds only headers and
-// filters: filters synced over P2P, whole blocks downloaded where they match,
-// unconfirmed transactions from ordinary relay. Nothing sent to a peer names
-// what the wallet watches, and nothing kept grows with the chain beyond the
-// headers and filters themselves. Other nodes' wallets are never answered.
+// Wallet support in the node: one set of calls for the wallet of the node's
+// own user, answered from the node's own chain (its stored blocks, its chain
+// state and its mempool). Nothing is asked of any peer, no index is built,
+// and nothing kept grows with the chain: the only memory is what the watched
+// targets own and a bounded cache of blocks. Other nodes' wallets are never
+// answered.
 
 /// A transaction of a target's history in the mempool.
 struct unconfirmed_tx {
@@ -163,8 +167,7 @@ struct chain_settings {
     size_t mempool_bytes = size_t(256) << 20;
 };
 
-class KND_API service {
-public:
+struct KND_API service {
     /// Answers from the node's own chain: its stored blocks, its chain state
     /// and its mempool. Nothing is sent to any peer and nothing is stored.
     [[nodiscard]]
@@ -203,8 +206,8 @@ public:
     ::asio::awaitable<std::expected<std::vector<utxo>, std::error_code>> unspent(target watched, token_filter tokens);
 
     /// A transaction by hash: from the mempool, a watched history, the block
-    /// at `height_hint`, or its transaction key in the script filters (a
-    /// fully spent transaction included).
+    /// at `height_hint`, or the stored blocks read from the tip down (a fully
+    /// spent transaction included). No index.
     ::asio::awaitable<std::expected<transaction_info, std::error_code>> transaction(hash_digest txid, std::optional<uint32_t> height_hint);
     ::asio::awaitable<std::expected<merkle_proof, std::error_code>> merkle(hash_digest txid, std::optional<uint32_t> height_hint);
     ::asio::awaitable<std::expected<std::pair<domain::chain::transaction, merkle_proof>, std::error_code>> transaction_at(uint32_t height, uint32_t position);
@@ -213,7 +216,8 @@ public:
     ::asio::awaitable<std::expected<std::vector<rpa_match>, std::error_code>> rpa_history(uint16_t prefix, uint8_t bits, uint32_t from, std::optional<uint32_t> to);
     ::asio::awaitable<std::vector<rpa_match>> rpa_mempool(uint16_t prefix, uint8_t bits);
 
-    /// Sends a transaction and waits for a peer to accept it.
+    /// Sends a transaction and waits for it to be accepted: on a full node, by
+    /// the node's own mempool, which relays it.
     ::asio::awaitable<std::expected<hash_digest, std::error_code>> broadcast(domain::chain::transaction tx);
 
     ::asio::awaitable<fee_estimate> fees();

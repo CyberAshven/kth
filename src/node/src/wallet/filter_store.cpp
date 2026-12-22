@@ -92,7 +92,7 @@ std::expected<filter_store, std::error_code> filter_store::open(std::filesystem:
 
     filter_store store;
     store.type_ = filter_type;
-    auto const name = "filters-" + std::to_string(unsigned(filter_type));
+    auto const name = "filters-" + std::to_string(filter_type);
     store.data_path_ = directory / (name + ".dat");
     store.index_path_ = directory / (name + ".idx");
 

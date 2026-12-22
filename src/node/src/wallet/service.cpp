@@ -2,10 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// One set of calls behind either source: the node's own chain
-// (chain_source.cpp) or peers (peer_source.cpp). What both answer the same
-// way, from a target's confirmed state and the mempool transactions the
-// source knows, is here.
+// One set of calls behind a source of answers: the node's own chain
+// (chain_source.cpp). What does not depend on the source, answered from a
+// target's confirmed state and the mempool transactions the source knows, is
+// here.
 
 #include <kth/node/wallet/service.hpp>
 
@@ -132,24 +132,6 @@ std::vector<utxo> unspent_of(target_state const& state, mempool_copy const& pool
 
 domain::chain::block genesis_of(domain::config::network network) {
     return genesis_block(network);
-}
-
-std::pair<hash_list, hash_digest> merkle_branch_and_root(hash_list leaves, size_t index) {
-    hash_list branch;
-    while (leaves.size() > 1) {
-        if (leaves.size() % 2 != 0) leaves.push_back(leaves.back());
-        branch.push_back(leaves[index ^ 1]);
-        hash_list next;
-        next.reserve(leaves.size() / 2);
-        for (size_t at = 0; at < leaves.size(); at += 2) {
-            data_chunk pair(leaves[at].begin(), leaves[at].end());
-            pair.insert(pair.end(), leaves[at + 1].begin(), leaves[at + 1].end());
-            next.push_back(bitcoin_hash(pair));
-        }
-        leaves = std::move(next);
-        index /= 2;
-    }
-    return {std::move(branch), leaves.empty() ? null_hash : leaves.front()};
 }
 
 std::pair<hash_list, hash_digest> header_tree::branch(uint32_t height, uint32_t cp_height,
