@@ -145,14 +145,14 @@ identity_memory::identity_memory(std::filesystem::path file) : file_(std::move(f
         std::istringstream fields(line);
         std::string base_text;
         std::string txid_text;
-        unsigned from = 0;
+        uint32_t from = 0;
         uint32_t height = 0;
         std::string block_text;
         if ( ! (fields >> base_text >> txid_text >> from >> height >> block_text)) continue;
         auto const base = decode_hash(base_text);
         auto const txid = decode_hash(txid_text);
         auto const block = decode_hash(block_text);
-        if ( ! base || ! txid || ! block || from > unsigned(identity_step::source::registry)) continue;
+        if ( ! base || ! txid || ! block || from > uint32_t(identity_step::source::registry)) continue;
         known_[*base].push_back(identity_step{*txid, identity_step::source(from), height, *block});
     }
 }
