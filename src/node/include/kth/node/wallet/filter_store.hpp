@@ -63,8 +63,7 @@ struct filter_location {
     uint32_t length;
 };
 
-class KND_API filter_store {
-public:
+struct KND_API filter_store {
     /// The block hash of the header chain at a height, if the chain reaches it.
     using block_lookup = std::function<std::optional<hash_digest>(uint32_t)>;
 
