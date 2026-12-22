@@ -545,6 +545,11 @@ public:
     bool is_slow_peer(infrastructure::config::authority const& authority,
                       double threshold_ms = 500.0) const;
 
+    /// Check if a peer is slow, by its record: an IP, I2P or onion peer has
+    /// one, and a hostname reached through the proxy has none, so it is not.
+    [[nodiscard]]
+    bool is_slow_peer(peer_session::ptr const& peer, double threshold_ms = 500.0) const;
+
     /// Get peer's average download speed (ms per block), 0.0 if unknown
     [[nodiscard]]
     double get_peer_speed(infrastructure::config::authority const& authority) const;
@@ -575,8 +580,10 @@ public:
         int score,
         std::string_view reason = {});
 
-    /// Record block download performance for a peer
-    void record_peer_performance(
+    /// Record block download performance for a peer, under its record: an IP,
+    /// I2P or onion peer has one, and a hostname reached through the proxy has
+    /// none. Returns whether a sample was recorded.
+    bool record_peer_performance(
         peer_session::ptr const& peer,
         uint32_t blocks,
         uint32_t time_ms);
@@ -604,11 +611,16 @@ private:
         std::string const& host, uint16_t port,
         std::shared_ptr<peer_lifecycle_channel> lifecycle_ended);
 
-    // Whether this node can dial `address`: an I2P peer only through a SAM
-    // session that is up, and an onion peer only through the proxy. The peer
-    // database keeps the others, and they are not picked to connect to.
+    // Whether this node is set up to reach `address`: an I2P peer only with a
+    // SAM bridge, and an onion peer only with a proxy. The peer database stores
+    // no other address.
     [[nodiscard]]
     bool reachable(infrastructure::config::authority const& address) const;
+
+    // Whether `address` can be dialled now: an I2P peer also needs the SAM
+    // session to be up, which it is not while the bridge is away.
+    [[nodiscard]]
+    bool can_dial(infrastructure::config::authority const& address) const;
 
     // The I2P address this node gives its I2P peers as its own: none without
     // a session that is up, or with net.i2p_accept_incoming off.

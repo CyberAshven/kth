@@ -6,9 +6,9 @@ I2P is an optional feature: the node has it when built with the Conan option
 `i2p=True` ([optional-features.md](optional-features.md)). A build without it
 refuses to start with `net.i2psam` set; `net.i2p_accept_incoming` and
 `net.i2p_private_key_file` apply only with `net.i2psam`, so they have no effect
-there. Every build keeps the I2P and Tor v3 addresses seeds announce and
-relays them in `addrv2`; only a build with the feature dials I2P peers or
-accepts them.
+there. The I2P addresses that seeds and peers announce are kept, and relayed in
+`addrv2`, only with a bridge configured. One is not dialled while the session is
+down, and stays in the peer database until it is up.
 
 With i2pd, enable the bridge in `i2pd.conf`:
 

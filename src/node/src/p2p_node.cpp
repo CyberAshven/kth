@@ -105,7 +105,8 @@ p2p_node::p2p_node(network::settings const& settings)
     : settings_(settings)
     , pool_("network", thread_ceiling(settings.threads))  // default 4, 0 = all cores
     , manager_(pool_.get_executor())
-    , peer_db_(settings.peers_file, settings.host_pool_capacity)
+    , peer_db_(settings.peers_file, settings.host_pool_capacity,
+        [this](infrastructure::config::authority const& address) { return reachable(address); })
 #if defined(KTH_WITH_I2P)
     , sam_(make_sam_session(pool_.get_executor(), settings))
 #endif
@@ -582,15 +583,16 @@ bool p2p_node::report_misbehavior(
     return peer_db_.add_misbehavior(authority, score);
 }
 
-void p2p_node::record_peer_performance(
+bool p2p_node::record_peer_performance(
     peer_session::ptr const& peer,
     uint32_t blocks,
     uint32_t time_ms)
 {
     if ( ! peer || ! peer->has_peer_address()) {
-        return;
+        return false;
     }
     peer_db_.record_block_download(peer->authority(), blocks, time_ms);
+    return true;
 }
 
 void p2p_node::record_peer_performance(
@@ -605,6 +607,10 @@ bool p2p_node::is_slow_peer(infrastructure::config::authority const& authority,
                              double threshold_ms) const
 {
     return peer_db_.is_slow_peer(authority, threshold_ms);
+}
+
+bool p2p_node::is_slow_peer(peer_session::ptr const& peer, double threshold_ms) const {
+    return peer && peer->has_peer_address() && peer_db_.is_slow_peer(peer->authority(), threshold_ms);
 }
 
 double p2p_node::get_peer_speed(infrastructure::config::authority const& authority) const
@@ -1618,7 +1624,7 @@ select_channel<peer_notification>& p2p_node::peer_events() {
 bool p2p_node::reachable(infrastructure::config::authority const& address) const {
     if (address.is_i2p()) {
 #if defined(KTH_WITH_I2P)
-        return sam_ && sam_->ready() && address.port() == 0;
+        return sam_ && address.port() == 0;
 #else
         return false;
 #endif
@@ -1627,6 +1633,15 @@ bool p2p_node::reachable(infrastructure::config::authority const& address) const
         return ! settings_.proxy.empty();
     }
     return true;
+}
+
+bool p2p_node::can_dial(infrastructure::config::authority const& address) const {
+#if defined(KTH_WITH_I2P)
+    if (address.is_i2p() && ! (sam_ && sam_->ready())) {
+        return false;
+    }
+#endif
+    return reachable(address);
 }
 
 std::optional<infrastructure::config::authority> p2p_node::i2p_self() const {
@@ -1905,7 +1920,13 @@ std::optional<infrastructure::config::authority> p2p_node::i2p_self() const {
             if (self) {
                 addresses.push_back(*self);
             }
-            auto const authorities = peer_db_.get_connectable(1000 - addresses.size());
+            // A peer that did not ask for addrv2 gets addr, which cannot carry
+            // an I2P or onion address: those are left out before the limit,
+            // so they do not take the places of the IPs it can be sent.
+            auto const authorities = peer->wants_addrv2()
+                ? peer_db_.get_connectable(1000 - addresses.size())
+                : peer_db_.get_connectable(1000 - addresses.size(),
+                    [](infrastructure::config::authority const& address) { return ! address.is_overlay(); });
             addresses.reserve(authorities.size() + addresses.size());
             for (auto const& authority : authorities) {
                 bool const own = authority == settings_.self
@@ -2067,15 +2088,18 @@ void p2p_node::wake_status_task() noexcept {
             // Fetch addresses, filtering out duplicates and already-connected IPs
             for (size_t attempts = 0; attempts < batch_size * 3 && addresses.size() < batch_size && !stopped(); ++attempts) {
                 domain::message::network_address addr;
-                auto ec = peer_db_.fetch_address(addr, [this](auto const& address) {
-                    return reachable(address);
-                });
+                auto ec = peer_db_.fetch_address(addr);
                 if (ec) {
                     break;
                 }
 
                 auto const authority = infrastructure::config::authority(addr);
                 if (authority == settings_.self) {
+                    continue;
+                }
+                // Left in the database, and not dialled until it can be: a dial
+                // that fails removes the address.
+                if ( ! can_dial(authority)) {
                     continue;
                 }
                 // An I2P or onion address is its own key; each IP is normalized.

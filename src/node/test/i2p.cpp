@@ -17,7 +17,6 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <thread>
 #include <vector>
 
 #if defined(_WIN32)
@@ -80,11 +79,13 @@ struct completion {
 
 template <typename Predicate>
 bool pump_until(::asio::io_context& ctx, Predicate predicate, std::chrono::milliseconds timeout = 5s) {
+    // The guard keeps run_for waiting for the node, which has its own threads,
+    // also while the context has nothing to run.
+    auto const work = ::asio::make_work_guard(ctx);
     auto const deadline = std::chrono::steady_clock::now() + timeout;
     while ( ! predicate() && std::chrono::steady_clock::now() < deadline) {
         ctx.restart();
         ctx.run_for(2ms);
-        std::this_thread::sleep_for(1ms);
     }
     return predicate();
 }
@@ -476,6 +477,45 @@ TEST_CASE("i2p child: SAM recovery reaches manual and inbound peers and the node
 
 TEST_CASE("SAM recovery connects manual and inbound peers, and the node gives them its I2P address", "[p2p_node][i2p]") {
     require_clean_child(run_child("i2p child: SAM recovery reaches manual and inbound peers and the node gives its I2P address"));
+}
+
+// The bridge of these nodes is never up: an I2P address is kept for when it is.
+TEST_CASE("a node keeps I2P addresses only with a bridge configured", "[p2p_node][i2p]") {
+    infrastructure::config::authority const i2p{infrastructure::message::network_address(0, 0,
+        infrastructure::message::address_network::i2p, sha256_hash(data_chunk{1}), 0)};
+    infrastructure::config::authority const with_port{infrastructure::message::network_address(0, 0,
+        infrastructure::message::address_network::i2p, sha256_hash(data_chunk{2}), 8333)};
+    auto const announced = [](infrastructure::config::authority const& address) {
+        auto entry = address.to_network_address();
+        entry.set_services(domain::message::version::service::node_network);
+        entry.set_timestamp(uint32_t(zulu_time()));
+        return entry;
+    };
+    auto const directory = claimed_dir("kth_i2p_peers");
+    auto settings = i2p_settings();
+    settings.peers_file = directory / "peers.dat";
+    settings.i2p_private_key_file = directory / "i2p_private_key";
+    settings.i2psam = "127.0.0.1:7656";
+    {
+        p2p_node node(settings);
+        CHECK(node.peer_db().store_address(announced(i2p)));
+        CHECK_FALSE(node.peer_db().store_address(announced(with_port)));
+        REQUIRE(node.peer_db().save());
+    }
+    {
+        p2p_node node(settings);
+        REQUIRE(node.peer_db().load());
+        CHECK(node.peer_db().exists(i2p));
+    }
+    settings.i2psam.clear();
+    {
+        p2p_node node(settings);
+        REQUIRE(node.peer_db().load());
+        CHECK_FALSE(node.peer_db().exists(i2p));
+        CHECK_FALSE(node.peer_db().store_address(announced(i2p)));
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(directory, ignored);
 }
 
 TEST_CASE("a node refuses to start with a bridge that is not a numeric IP and port", "[p2p_node][i2p]") {
