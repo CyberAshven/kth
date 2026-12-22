@@ -46,6 +46,10 @@ bool validate_jd_settings(sv2_settings const& settings, std::string& error);
 [[nodiscard]] bool jd_onion_host(std::string_view host);
 [[nodiscard]] bool jd_i2p_host(std::string_view host);
 
+// Whether any upstream, of the list or the single pool, is an I2P address.
+// Called after validation.
+[[nodiscard]] bool jd_uses_i2p(sv2_settings::jd_settings const& settings);
+
 // An .onion upstream can only be reached through net.proxy, and an .i2p one
 // through net.i2psam. Checked at startup with the network settings, so a
 // node does not start to mine solo because of an address it cannot dial.

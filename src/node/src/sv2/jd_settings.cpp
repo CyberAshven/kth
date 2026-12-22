@@ -166,6 +166,16 @@ bool has_suffix(std::string_view host, std::string_view suffix) {
 bool jd_onion_host(std::string_view host) { return has_suffix(host, ".onion"); }
 bool jd_i2p_host(std::string_view host) { return has_suffix(host, ".i2p"); }
 
+bool jd_uses_i2p(sv2_settings::jd_settings const& settings) {
+    auto const i2p = [](std::string const& address) {
+        auto const endpoint = parse_jd_endpoint(address);
+        return endpoint && jd_i2p_host(endpoint->host);
+    };
+    return std::ranges::any_of(jd_upstreams(settings), [&](auto const& upstream) {
+        return i2p(upstream.mining_address) || i2p(upstream.jds_address);
+    });
+}
+
 bool validate_jd_route(sv2_settings const& settings, std::string const& proxy,
     std::string const& i2p_bridge, std::string& error) {
     error.clear();

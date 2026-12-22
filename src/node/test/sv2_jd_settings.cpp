@@ -481,6 +481,30 @@ TEST_CASE("sv2 JD every entry of an upstream list needs the route its address na
     CHECK(validate_jd_route(settings, "", "", error));
 }
 
+TEST_CASE("sv2 JD an I2P address in any upstream asks for the I2P session", "[sv2 jd]") {
+    using infrastructure::config::authority;
+    using infrastructure::message::address_network;
+    using infrastructure::message::network_address;
+    hash_digest key{};
+    key.front() = 5;
+    auto const i2p = authority(network_address(0, 0, address_network::i2p, key, 0)).to_hostname() + ":0";
+
+    auto single = configured_jd();
+    CHECK_FALSE(jd_uses_i2p(single.jd));
+    single.jd.mining_address = i2p;
+    CHECK(jd_uses_i2p(single.jd));
+    single = configured_jd();
+    single.jd.jds_address = i2p;
+    CHECK(jd_uses_i2p(single.jd));
+
+    // The single-pool addresses of a list are empty, and its first entry is
+    // not over I2P.
+    auto settings = configured_list();
+    CHECK_FALSE(jd_uses_i2p(settings.jd));
+    settings.jd.upstreams.push_back(upstream_text(single.jd));
+    CHECK(jd_uses_i2p(settings.jd));
+}
+
 TEST_CASE("sv2 JD an upstream is held to a latency limit that fits its route", "[sv2 jd]") {
     using namespace std::chrono_literals;
     using infrastructure::config::authority;

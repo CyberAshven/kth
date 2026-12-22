@@ -979,10 +979,8 @@ void template_provider::stop() {
     // it and kept nowhere: the pool then cannot tell which I2P peer of the
     // network this miner's node is. It accepts nothing.
     if (settings_.jd.enabled && ! route_.i2p_bridge.empty()) {
-        auto const mining_at = parse_jd_endpoint(settings_.jd.mining_address);
-        auto const jds_at = parse_jd_endpoint(settings_.jd.jds_address);
         auto const bridge = network::sam_bridge_endpoint(route_.i2p_bridge);
-        if (bridge && ((mining_at && jd_i2p_host(mining_at->host)) || (jds_at && jd_i2p_host(jds_at->host)))) {
+        if (bridge && jd_uses_i2p(settings_.jd)) {
             dial.i2p = std::make_shared<network::sam_session>(owner_, *bridge,
                 kth::path{}, false, network::sam_minimum_deadline);
             ::asio::co_spawn(owner_, [session = dial.i2p]() -> ::asio::awaitable<void> {

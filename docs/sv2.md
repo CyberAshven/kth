@@ -604,8 +604,8 @@ Response latency above `sv2.jd.max_latency_milliseconds` also demotes an
 entry. An answer through Tor or over I2P crosses several relays each way, so
 an entry reached through `net.proxy` is held to that setting or to 15 seconds,
 whichever is longer, and an I2P entry to that setting or to 45 seconds. An
-entry dialed directly is held to the setting alone. Share health uses a rolling window of `sv2.jd.health_window` results;
-once that window is full, a stale or reject percentage strictly above its
+entry dialed directly is held to the setting alone. Share health uses a rolling
+window of `sv2.jd.health_window` results; once that window is full, a stale or reject percentage strictly above its
 threshold demotes the entry. A refusal of a valid current-tip share is flagged
 immediately, without waiting for a full window.
 
