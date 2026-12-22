@@ -45,7 +45,12 @@ inline constexpr size_t max_coinbase_tx_size = max_tx_size;
 
 // Chunking rule 5 for a coinbase sequence: at most
 // max(16, ceil(max_coinbase_size / 65,535) + 1) chunks.
-inline constexpr size_t coinbase_chunk_cap = std::max(size_t{16}, (max_coinbase_tx_size + 65534) / 65535 + 1);
+[[nodiscard]]
+constexpr size_t coinbase_chunk_cap_for(size_t max_size) {
+    return std::max(size_t{16}, (max_size + 65534) / 65535 + 1);
+}
+
+inline constexpr size_t coinbase_chunk_cap = coinbase_chunk_cap_for(max_coinbase_tx_size);
 static_assert(coinbase_chunk_cap == 17);
 
 [[nodiscard]]

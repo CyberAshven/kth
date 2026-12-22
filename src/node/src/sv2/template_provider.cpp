@@ -144,6 +144,14 @@ auto find_entry(Entries& entries, uint64_t id) {
     return it == entries.end() ? nullptr : &*it;
 }
 
+// TemplateLimits rule 3 rejects a transaction or coinbase maximum above the
+// template's block size limit. That limit can be below the consensus
+// transaction limit, as on chipnet (200,000 bytes at the one-minute ABLA
+// floor), so both maxima are the effective bound.
+uint64_t effective_limit(size_t consensus_limit, blockchain::mining_template const& value) {
+    return std::min(uint64_t{consensus_limit}, value.size_limit);
+}
+
 // Each frame of a response is sealed on its own (sv2-spec 4.5.3): one
 // response may hold NewTemplate and SetNewPrevHash together.
 std::expected<data_chunk, noise_error> seal(noise_transport& transport, byte_span frames) {
@@ -201,6 +209,11 @@ bool template_provider_session::stale(uint64_t id) const {
     return id != 0 && id <= stale_through_;
 }
 
+size_t template_provider_session::solution_coinbase_limit(uint64_t id) const {
+    auto const* item = find_solvable(id);
+    return item ? size_t(effective_limit(max_coinbase_tx_size, item->value)) : max_coinbase_tx_size;
+}
+
 uint32_t template_provider_session::max_payload() const {
     return large_templates_ ? u24_max : max_payload_size;
 }
@@ -209,14 +222,8 @@ data_chunk template_provider_session::limits_frame(uint64_t id,
     blockchain::mining_template const& value) const {
     auto const min_tx_size = domain::chain::chain_state::is_descartes_enabled(value.height, network_)
         ? min_transaction_size_descartes : min_transaction_size_euclid;
-    // TemplateLimits rule 3 rejects a transaction or coinbase maximum above
-    // the template's block size limit. That limit can be below the consensus
-    // transaction limit, as on chipnet (200,000 bytes at the one-minute ABLA
-    // floor), so advertise the effective bound.
-    auto const tx_limit = std::min(uint64_t{max_tx_size}, value.size_limit);
-    auto const coinbase_limit = std::min(uint64_t{max_coinbase_tx_size}, value.size_limit);
-    return frame(template_limits{id, value.size_limit, tx_limit, coinbase_limit,
-        uint32_t(min_tx_size)});
+    return frame(template_limits{id, value.size_limit, effective_limit(max_tx_size, value),
+        effective_limit(max_coinbase_tx_size, value), uint32_t(min_tx_size)});
 }
 
 template_provider_session::result
@@ -569,9 +576,12 @@ template_provider_session::result template_provider_session::add_coinbase_piece(
         open = solving_.insert(solving_.end(), solution_pieces{id, {}, 0});
     }
     // The count cap (rule 5), and the rebuilt size before it grows (rule 6).
+    // A piece may name a template before it exists, whose limits are then
+    // lower than those its first pieces were held to.
     auto const& chunk = piece->coinbase_tx_chunk;
-    if (open->count == coinbase_chunk_cap
-        || open->coinbase.size() + chunk.size() > max_coinbase_tx_size) {
+    auto const limit = solution_coinbase_limit(id);
+    if (open->count >= coinbase_chunk_cap_for(limit)
+        || open->coinbase.size() + chunk.size() > limit) {
         return close();
     }
     open->coinbase.insert(open->coinbase.end(), chunk.begin(), chunk.end());
@@ -595,7 +605,7 @@ template_provider_session::result template_provider_session::submit(byte_span pa
     }
     submitted_.push_back(id);
     if (submitted_.size() > max_submitted) submitted_.pop_front();
-    if (coinbase_bytes.size() + solution->coinbase_tx.size() > max_coinbase_tx_size) {
+    if (coinbase_bytes.size() + solution->coinbase_tx.size() > solution_coinbase_limit(id)) {
         return close();
     }
     auto const* item = find_solvable(id);

@@ -173,6 +173,10 @@ private:
     [[nodiscard]] entry* find_template(uint64_t id);
     [[nodiscard]] entry const* find_solvable(uint64_t id) const;
     [[nodiscard]] bool stale(uint64_t id) const;
+    // The largest coinbase a solution for this template may have: the
+    // max_coinbase_size its TemplateLimits carried, or the consensus limit
+    // for a template no longer held.
+    [[nodiscard]] size_t solution_coinbase_limit(uint64_t id) const;
 
     // One template's transactions on their way: a push, or the answer to a
     // request, which leaves the push base alone.

@@ -293,10 +293,13 @@ extension on:
   `B0_16M`) before the `SubmitSolution` of that template, whose `coinbase_tx`
   holds the rest, possibly nothing. The coinbase is every piece in order, then
   that rest. A connection holds pieces for at most 4 template ids at once and
-  at most 17 pieces for one, max(16, ceil(1,000,000 / 65,535) + 1). An empty
-  piece, a fifth template id, an 18th piece, a coinbase over 1,000,000 bytes
-  (checked before it grows), or a piece after the `SubmitSolution` of its
-  template closes the connection.
+  at most max(16, ceil(`max_coinbase_size` / 65,535) + 1) pieces for one, with
+  the `max_coinbase_size` its `TemplateLimits` carried: 17 pieces and 1,000,000
+  bytes, or 16 pieces and 200,000 bytes for a template of 200,000 bytes. A
+  template no longer held is bounded by the consensus limit. An empty piece, a
+  fifth template id, a piece over the count, a coinbase over
+  `max_coinbase_size` (checked before it grows), or a piece after the
+  `SubmitSolution` of its template closes the connection.
 - A client that half-closes still receives the push under way. Any other
   message of the extension from a client, or one with the channel bit, closes
   the connection.

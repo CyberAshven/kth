@@ -1320,6 +1320,72 @@ TEST_CASE("sv2 session bounds SubmitSolution.CoinbaseTx sequences", "[sv2 templa
         require_silent(process(refused, piece(7, 999990)));
         require_closed(process(refused, submit(7, 11)));
     }
+    SECTION("a known template is bounded by the max_coinbase_size it was sent with") {
+        // The template of the current tip, and that of the tip just replaced.
+        for (bool const replaced : {false, true}) {
+            for (auto const& [size_limit, bound] : std::vector<std::pair<uint64_t, size_t>>{
+                    {200'000, 200'000},
+                    {999'999, 999'999},
+                    {1'000'000, 1'000'000},
+                    {1'000'001, 1'000'000}}) {
+                CAPTURE(replaced, size_limit);
+                auto offered = [&](template_provider_session& session) {
+                    auto value = empty_template();
+                    value.size_limit = size_limit;
+                    session.set_tip(null_hash, 0);
+                    auto const job = template_messages(session.set_template(value));
+                    REQUIRE(job.limits);
+                    REQUIRE(job.limits->max_coinbase_size == bound);
+                    if (replaced) session.set_tip(hash_digest{1}, 1);
+                    return job.work.template_id;
+                };
+                auto pieces = ready_session();
+                auto id = offered(pieces);
+                require_silent(process(pieces, piece(id, bound - 1)));
+                require_silent(process(pieces, piece(id, 1)));
+                require_closed(process(pieces, piece(id, 1)));
+
+                // The tail in SubmitSolution counts too. These bytes are no
+                // transaction, so the solution within the bound is ignored.
+                auto taken = ready_session();
+                id = offered(taken);
+                require_silent(process(taken, piece(id, bound - 10)));
+                require_silent(process(taken, submit(id, 10)));
+                auto refused = ready_session();
+                id = offered(refused);
+                require_silent(process(refused, piece(id, bound - 10)));
+                require_closed(process(refused, submit(id, 11)));
+            }
+        }
+    }
+    SECTION("a known template takes the pieces its max_coinbase_size needs, one more closes") {
+        // 15 * 65,535 is 983,025: one byte more needs a 16th full piece.
+        for (auto const& [size_limit, cap] : std::vector<std::pair<uint64_t, int>>{
+                {200'000, 16}, {983'025, 16}, {983'026, 17}, {32'000'000, 17}}) {
+            CAPTURE(size_limit);
+            auto session = ready_session();
+            auto value = empty_template();
+            value.size_limit = size_limit;
+            auto const id = template_messages(session.set_template(value)).work.template_id;
+            for (int count = 0; count < cap; ++count) require_silent(process(session, piece(id, 1)));
+            require_closed(process(session, piece(id, 1)));
+        }
+    }
+    SECTION("pieces ahead of their template are held to its limits once it is sent") {
+        // The first template of a connection is number 1. An unknown one takes
+        // 17 pieces, one more than a template of 200,000 bytes.
+        for (bool const ends : {false, true}) {
+            CAPTURE(ends);
+            auto session = ready_session();
+            for (int count = 0; count < 17; ++count) {
+                require_silent(process(session, piece(1, ends ? 20'000 : 1)));
+            }
+            auto value = empty_template();
+            value.size_limit = 200'000;
+            REQUIRE(template_messages(session.set_template(value)).work.template_id == 1);
+            require_closed(ends ? process(session, submit(1, 1)) : process(session, piece(1, 1)));
+        }
+    }
     SECTION("four open sequences are taken, a fifth closes") {
         auto session = ready_session();
         for (uint64_t id = 1; id <= 4; ++id) require_silent(process(session, piece(id, 1)));
