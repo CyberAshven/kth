@@ -31,10 +31,12 @@ chain::script script_of(data_chunk bytes) {
 
 // A P2PKH-shaped locking script of its own for each tag.
 data_chunk lock(uint8_t tag) {
-    data_chunk out{0x76, 0xa9, 0x14};
-    out.insert(out.end(), 20, tag);
-    out.push_back(0x88);
-    out.push_back(0xac);
+    data_chunk out(25, tag);
+    out[0] = 0x76;
+    out[1] = 0xa9;
+    out[2] = 0x14;
+    out[23] = 0x88;
+    out[24] = 0xac;
     return out;
 }
 
