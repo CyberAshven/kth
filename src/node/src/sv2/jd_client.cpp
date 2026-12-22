@@ -64,7 +64,7 @@ data_chunk frame(Message const& message, data_chunk const& fields = {}) {
     payload.insert(payload.end(), fields.begin(), fields.end());
     auto bytes = to_data_chunk(message_header{Message::channel_message
         ? message_header::channel_msg_flag : uint16_t{0}, Message::message_type,
-        static_cast<uint32_t>(payload.size())});
+        uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -78,14 +78,10 @@ std::optional<Message> parse(byte_span payload) {
 }
 
 // jd_session.cpp keeps the same helper in an anonymous namespace, so this
-// translation unit cannot call it. Upstream text stays on one ASCII line.
+// translation unit cannot call it. The reader takes printable ASCII only
+// (STR0_255), so upstream text is already one line; keep it short.
 std::string printable_error_code(std::string const& code) {
-    auto text = code.substr(0, 64);
-    for (auto& character : text) {
-        auto const byte = static_cast<unsigned char>(character);
-        if (byte < 0x20 || byte > 0x7e) character = '?';
-    }
-    return text;
+    return code.substr(0, 64);
 }
 
 // Shares found before the pool names the custom job. Past this, drop rather
@@ -724,9 +720,9 @@ bool jd_client::share_response(attempt& value, message_header const& header, byt
         if (last == value.submitted.end()) {
             return refuse("share success does not match the outstanding submits");
         }
-        auto const prefix = static_cast<size_t>(last - value.submitted.begin()) + 1;
+        auto const prefix = size_t(last - value.submitted.begin()) + 1;
         auto const count = message->new_submits_accepted_count;
-        if (count == 0 || static_cast<size_t>(count) > prefix) {
+        if (count == 0 || size_t(count) > prefix) {
             return refuse("share success does not match the outstanding submits");
         }
         // last_sequence_number is the newest correct submit, so the accepted
@@ -734,7 +730,7 @@ bool jd_client::share_response(attempt& value, message_header const& header, byt
         // accepted and not refused yet: `tracked` keeps them for their error
         // reply. A reject sample here would demote a pool that has not
         // refused current work.
-        auto const skipped = prefix - static_cast<size_t>(count);
+        auto const skipped = prefix - size_t(count);
         for (size_t i = 0; i < skipped; ++i) {
             value.submitted.pop_front();
         }
@@ -938,7 +934,7 @@ float jd_client::hash_rate_total() const {
     for (auto const& entry : hash_rates_) total += entry.second;
     // The wire field is F32. A pool refuses infinity as an invalid rate, so
     // a sum past its range is sent as the largest finite value.
-    return static_cast<float>(std::min(total, double{std::numeric_limits<float>::max()}));
+    return float(std::min(total, double{std::numeric_limits<float>::max()}));
 }
 
 void jd_client::publish_pool(attempt& value) {

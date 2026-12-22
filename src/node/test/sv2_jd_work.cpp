@@ -91,7 +91,7 @@ share_request channel_share(work_job const& job, uint16_t rollable) {
 
 sv2::mining_session::result mining_process(sv2::mining_session& session,
     uint16_t extension, uint8_t type, data_chunk const& payload) {
-    return session.process({extension, type, static_cast<uint32_t>(payload.size())}, payload);
+    return session.process({extension, type, uint32_t(payload.size())}, payload);
 }
 
 template <typename Message>
@@ -142,7 +142,7 @@ Message find_message(data_chunk const& bytes) {
         REQUIRE(message_source.is_exhausted());
         return *message;
     }
-    FAIL("no frame of type " << static_cast<unsigned>(Message::message_type));
+    FAIL("no frame of type " << uint32_t(Message::message_type));
     return {};
 }
 
@@ -372,7 +372,7 @@ TEST_CASE("sv2 JD pool work nests in the upstream extranonce and solo work resto
         nested.extranonce_prefix_update->begin()));
     auto const channel_id = to_little_endian(nested.channel_id);
     REQUIRE(std::equal(channel_id.begin(), channel_id.end(),
-        nested.extranonce_prefix_update->begin() + static_cast<std::ptrdiff_t>(pool_prefix.size())));
+        nested.extranonce_prefix_update->begin() + ptrdiff_t(pool_prefix.size())));
     REQUIRE(std::all_of(nested.extranonce_prefix_update->end() - 4,
         nested.extranonce_prefix_update->end(), [](uint8_t byte) { return byte == 0; }));
     auto const declared = make_declared_work(tmpl, pool_outputs, binding.generation,
@@ -400,7 +400,7 @@ TEST_CASE("sv2 JD pool work nests in the upstream extranonce and solo work resto
     REQUIRE(std::equal(pool_prefix.begin(), pool_prefix.end(),
         proof.pool->full_extranonce.begin()));
     REQUIRE(proof.pool->upstream_extranonce == data_chunk(
-        proof.pool->full_extranonce.begin() + static_cast<std::ptrdiff_t>(pool_prefix.size()),
+        proof.pool->full_extranonce.begin() + ptrdiff_t(pool_prefix.size()),
         proof.pool->full_extranonce.end()));
     REQUIRE(proof.pool->prev_hash == tmpl.previous_block_hash);
     REQUIRE(proof.pool->bits == tmpl.bits);
@@ -578,7 +578,7 @@ TEST_CASE("sv2 JD pool proof carries a block whose share misses a harder share t
     REQUIRE(to_uint256(refused.pool->header_hash) == digest);
     REQUIRE(refused.pool->full_extranonce == full);
     REQUIRE(refused.pool->upstream_extranonce == data_chunk(
-        full.begin() + static_cast<std::ptrdiff_t>(pool_prefix.size()), full.end()));
+        full.begin() + ptrdiff_t(pool_prefix.size()), full.end()));
     REQUIRE(refused.pool->upstream_extranonce.size() == binding.extranonce_size);
     REQUIRE(refused.pool->generation == binding.generation);
     REQUIRE(refused.pool->prev_hash == tmpl.previous_block_hash);
@@ -689,9 +689,9 @@ TEST_CASE("sv2 JD connections sharing the counter get distinct allocations", "[s
     auto const first_allocation = to_little_endian(uint32_t{0});
     auto const second_allocation = to_little_endian(uint32_t{1});
     REQUIRE(std::equal(first_allocation.begin(), first_allocation.end(),
-        left_prefix->begin() + static_cast<std::ptrdiff_t>(binding.prefix.size())));
+        left_prefix->begin() + ptrdiff_t(binding.prefix.size())));
     REQUIRE(std::equal(second_allocation.begin(), second_allocation.end(),
-        right_prefix->begin() + static_cast<std::ptrdiff_t>(binding.prefix.size())));
+        right_prefix->begin() + ptrdiff_t(binding.prefix.size())));
     REQUIRE(*counter == 2);
 }
 

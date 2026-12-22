@@ -29,7 +29,7 @@ Message require_codec(Message const& message) {
     for (size_t size = 0; size < bytes.size(); ++size) {
         CAPTURE(size);
         REQUIRE_FALSE(from_data_chunk<Message>(data_chunk(bytes.begin(),
-            bytes.begin() + static_cast<std::ptrdiff_t>(size))).has_value());
+            bytes.begin() + ptrdiff_t(size))).has_value());
     }
     auto trailing = bytes;
     trailing.push_back(0);
@@ -109,7 +109,7 @@ TEST_CASE("sv2 TLV fields carry little-endian type and length before the value",
     // A header or value cut short is malformed.
     for (size_t size = 1; size < second.size(); ++size) {
         CAPTURE(size);
-        data_chunk const cut(second.begin(), second.begin() + static_cast<std::ptrdiff_t>(size));
+        data_chunk const cut(second.begin(), second.begin() + ptrdiff_t(size));
         byte_reader short_source(cut);
         REQUIRE_FALSE(read_tlv_fields(short_source).has_value());
     }

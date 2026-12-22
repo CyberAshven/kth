@@ -20,7 +20,7 @@ expect<Message> complete(byte_reader& source, Message message) {
 
 expect<void> write_u16_seq(byte_writer& sink, std::vector<uint16_t> const& items) {
     if (items.size() > b0_64k_max) return std::unexpected(error::operation_failed);
-    if (auto r = sink.write_little_endian<uint16_t>(static_cast<uint16_t>(items.size())); ! r) return r;
+    if (auto r = sink.write_little_endian<uint16_t>(uint16_t(items.size())); ! r) return r;
     for (auto const item : items) {
         if (auto r = sink.write_little_endian<uint16_t>(item); ! r) return r;
     }
@@ -53,7 +53,7 @@ size_t utf8_prefix(std::string_view text, size_t limit) {
     size_t valid = 0;
     while (valid < text.size()) {
         auto position = valid;
-        auto const first = static_cast<uint8_t>(text[position++]);
+        auto const first = uint8_t(text[position++]);
         size_t following = 0;
         if (first < 0x80) following = 0;
         else if (first >= 0xc2 && first <= 0xdf) following = 1;
@@ -64,7 +64,7 @@ size_t utf8_prefix(std::string_view text, size_t limit) {
         uint32_t point = following == 0 ? first : first & ((1u << (6 - following)) - 1);
         bool continued = true;
         for (size_t i = 0; i < following; ++i) {
-            auto const next = static_cast<uint8_t>(text[position++]);
+            auto const next = uint8_t(text[position++]);
             if ((next & 0xc0) != 0x80) {
                 continued = false;
                 break;
