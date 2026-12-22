@@ -55,7 +55,7 @@ std::optional<jd_endpoint> parse_jd_endpoint(std::string_view text) {
         if (host.back() != ']') return std::nullopt;
         std::string normalized(text);
         for (auto& c : normalized) {
-            if (c >= 'A' && c <= 'F') c = static_cast<char>(c + ('a' - 'A'));
+            if (c >= 'A' && c <= 'F') c = char(c + ('a' - 'A'));
         }
         if ( ! infrastructure::config::authority::parse_from(normalized)) return std::nullopt;
         return jd_endpoint{std::string(host.substr(1, host.size() - 2)), port};

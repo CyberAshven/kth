@@ -459,20 +459,20 @@ bool work_engine::assign_pool(channel& slot) {
             // Connections share this counter: local channel ids alone collide.
             // Stop allocating before the four-byte namespace can wrap.
             if (*pool_allocations_ > std::numeric_limits<uint32_t>::max()) return false;
-            slot.pool_allocation = static_cast<uint32_t>((*pool_allocations_)++);
+            slot.pool_allocation = uint32_t((*pool_allocations_)++);
         }
         auto const bytes = to_little_endian(*slot.pool_allocation);
-        std::copy(bytes.begin(), bytes.end(), prefix.begin() + static_cast<std::ptrdiff_t>(at));
+        std::copy(bytes.begin(), bytes.end(), prefix.begin() + ptrdiff_t(at));
     } else if (alloc >= 8) {
         auto const id = to_little_endian(slot.id);
         auto const roll = to_little_endian(slot.pool_roll);
-        std::copy(id.begin(), id.end(), prefix.begin() + static_cast<std::ptrdiff_t>(at));
+        std::copy(id.begin(), id.end(), prefix.begin() + ptrdiff_t(at));
         std::copy(roll.begin(), roll.end(), prefix.end() - 4);
     } else {
         uint32_t const packed = (slot.id & 0xffffu) | (slot.pool_roll << 16);
         auto const bytes = to_little_endian(packed);
         auto const n = std::min<size_t>(alloc, bytes.size());
-        std::copy_n(bytes.begin(), n, prefix.begin() + static_cast<std::ptrdiff_t>(at));
+        std::copy_n(bytes.begin(), n, prefix.begin() + ptrdiff_t(at));
     }
     slot.extranonce_prefix = std::move(prefix);
     slot.pool_bound = true;
@@ -728,8 +728,8 @@ share_outcome work_engine::submit(share_request const& share) {
         proof.header_hash = digest;
         proof.full_extranonce = full;
         proof.upstream_extranonce.assign(
-            full.begin() + static_cast<std::ptrdiff_t>(job->pool_prefix_length),
-            full.begin() + static_cast<std::ptrdiff_t>(width));
+            full.begin() + ptrdiff_t(job->pool_prefix_length),
+            full.begin() + ptrdiff_t(width));
         proof.prev_hash = job->prev_hash;
         proof.version = share.version;
         proof.ntime = share.ntime;

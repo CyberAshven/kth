@@ -35,7 +35,7 @@ constexpr uint16_t extension() {
 
 jd_session::result process(jd_session& session, uint16_t extension_type,
     uint8_t type, data_chunk const& payload) {
-    return session.process({extension_type, type, static_cast<uint32_t>(payload.size())}, payload);
+    return session.process({extension_type, type, uint32_t(payload.size())}, payload);
 }
 
 template <typename Message>
@@ -117,7 +117,7 @@ void refuse_incomplete(Message const& message, Factory factory) {
     for (size_t size = 0; size < bytes.size(); ++size) {
         CAPTURE(Message::message_type, size);
         auto session = factory();
-        data_chunk const short_bytes(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size));
+        data_chunk const short_bytes(bytes.begin(), bytes.begin() + ptrdiff_t(size));
         require_closed(session, process(session, extension<Message>(), Message::message_type, short_bytes));
     }
     auto session = factory();
@@ -235,7 +235,7 @@ TEST_CASE("sv2 jd setup refuses wrong versions flags directions and malformed re
 }
 
 TEST_CASE("sv2 jd extended channel replies must match and leave bounded extranonce space", "[sv2 jd]") {
-    for (unsigned variant = 0; variant < 6; ++variant) {
+    for (uint32_t variant = 0; variant < 6; ++variant) {
         CAPTURE(variant);
         auto success = opened();
         if (variant == 0) success.request_id = 2;
