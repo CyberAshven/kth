@@ -35,10 +35,12 @@ hash_digest leading_byte(uint8_t first) {
 
 // A pay-to-public-key-hash script whose hash is `fill` twenty times.
 chain::script script_of(uint8_t fill) {
-    data_chunk bytes{0x76, 0xa9, 0x14};
-    bytes.insert(bytes.end(), 20, fill);
-    bytes.push_back(0x88);
-    bytes.push_back(0xac);
+    data_chunk bytes(25, fill);
+    bytes[0] = 0x76;
+    bytes[1] = 0xa9;
+    bytes[2] = 0x14;
+    bytes[23] = 0x88;
+    bytes[24] = 0xac;
     return chain::script{std::move(bytes), false};
 }
 
