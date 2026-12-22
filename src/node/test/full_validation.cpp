@@ -589,7 +589,6 @@ std::string get_block_reply(chain_fixture& fixture, hash_digest const& hash, int
         + std::to_string(verbosity) + R"(],"id":7})";
     return run_on_own_context(dispatcher.handle(context, body));
 }
-#endif
 
 // The JSON-RPC reply to getblockstats with `params`.
 std::string get_block_stats_reply(chain_fixture& fixture, std::string const& params) {
@@ -600,6 +599,8 @@ std::string get_block_stats_reply(chain_fixture& fixture, std::string const& par
     auto const body = R"({"method":"getblockstats","params":)" + params + R"(,"id":7})";
     return run_on_own_context(dispatcher.handle(context, body));
 }
+
+#endif
 
 } // namespace
 
@@ -777,6 +778,7 @@ TEST_CASE("getblock fails when the undo record does not cover what the block's t
 }
 #endif
 
+#if defined(KTH_WITH_RPC)
 TEST_CASE("getblockstats reads the fees from the undo record, by hash or by height",
           "[node][full_validation][spent_outputs][block_stats]") {
     auto const sc = build_scenario(/*tampered*/ false, 0);
@@ -861,3 +863,4 @@ TEST_CASE("getblockstats of a block connected without an undo record answers wha
     CHECK(request(R"([101,["height","bogus"]])") ==
         node::rpc::build_error("7", -8, "Invalid selected statistic bogus"));
 }
+#endif
