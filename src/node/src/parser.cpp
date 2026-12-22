@@ -156,10 +156,18 @@ void add_command_options(CLI::App& app, configuration& cfg) {
         "Display all configuration settings.");
 
 #if defined(KTH_WITH_SV2)
+    // A command, so only on the command line: from a settings file it would
+    // turn every start into a signing run. An empty key is refused, not taken
+    // as no command, which would start the node instead.
     app.add_option("--sv2-sign-certificate", cfg.sv2_sign_certificate,
         "Sign a Noise certificate for this Template Provider static public key (64 hex digits, as "
         "the node logs it) with the authority secret key in sv2.authority_key_file, write it to "
-        "sv2.certificate_file and exit. Run it where the authority key is kept.");
+        "sv2.certificate_file and exit. Run it where the authority key is kept.")
+        ->configurable(false)
+        ->check(CLI::Validator([](std::string& text) -> std::string {
+            if (text.empty()) return "names the static public key to sign";
+            return {};
+        }, "KEY"));
 #endif
 
     app.add_flag("--" KTH_VERSION_VARIABLE ",-v", cfg.version,
@@ -306,6 +314,12 @@ void add_settings(CLI::App& app, configuration& cfg) {
 #if defined(KTH_CURRENCY_BCH)
     app.add_option("--fork.leibniz_activation_time", cfg.chain.leibniz_activation_time);
     app.add_option("--fork.cantor_activation_time",  cfg.chain.cantor_activation_time);
+    // Known to every build: a build without the feature refuses it (see
+    // check_hybrid_signatures) rather than ignore it in a configuration file.
+    app.add_option("--fork.peano_activation_time", cfg.chain.peano_activation_time,
+        "Median time past at which Peano activates. It carries the compound public keys of "
+        "CHIP-2026-06, a draft, and needs a build with the option hybrid_signatures; "
+        "no network has a date by default.");
     app.add_option("--fork.asert_half_life",         cfg.chain.asert_half_life);
 #endif
 
@@ -428,7 +442,7 @@ void add_settings(CLI::App& app, configuration& cfg) {
     app.add_option("--sv2.jd.jds_authority_public_key", cfg.sv2.jd.jds_authority_public_key,
         "Base58Check Noise authority key pinned for the Job Declaration Server.");
     app.add_option("--sv2.jd.user_identity", cfg.sv2.jd.user_identity,
-        "Pool account identity (1 to 255 UTF-8 bytes).");
+        "Pool account identity (1 to 255 printable ASCII bytes, 0x20 to 0x7E).");
     app.add_option("--sv2.jd.mode", cfg.sv2.jd.mode,
         "Job Declaration mode: coinbase-only or full-template (default coinbase-only).");
     app.add_option("--sv2.jd.response_timeout_seconds", cfg.sv2.jd.response_timeout_seconds,
@@ -559,6 +573,20 @@ bool check_sv2([[maybe_unused]] configuration const& cfg, [[maybe_unused]] std::
         }
     }
 #endif
+    return true;
+}
+
+// A node given a date for Peano was asked to follow a chain with the hybrid
+// signatures, all that Peano carries so far. A build that cannot validate
+// that chain refuses to start rather than follow another one: a build
+// without the feature, and a build that validates scripts with the consensus
+// library, which does not know a compound key.
+bool check_hybrid_signatures(configuration const& cfg, std::ostream& error) {
+    auto const refusal = peano_date_refusal(cfg);
+    if ( ! refusal.empty()) {
+        error << "Error: " << refusal << std::endl;
+        return false;
+    }
     return true;
 }
 
@@ -729,7 +757,7 @@ bool parser::parse(int argc, char const* argv[], std::ostream& error) {
 
         if ( ! check_standardness_policy(configured, error) || ! check_compact_filters(configured, error)
             || ! check_proxy(configured, error) || ! check_bloom_filters(configured, error)
-            || ! check_sv2(configured, error)) {
+            || ! check_sv2(configured, error) || ! check_hybrid_signatures(configured, error)) {
             return false;
         }
 
@@ -807,7 +835,7 @@ bool parser::parse_from_file(kth::path const& config_path, std::ostream& error) 
 
     if ( ! check_standardness_policy(configured, error) || ! check_compact_filters(configured, error)
             || ! check_proxy(configured, error) || ! check_bloom_filters(configured, error)
-            || ! check_sv2(configured, error)) {
+            || ! check_sv2(configured, error) || ! check_hybrid_signatures(configured, error)) {
         return false;
     }
 

@@ -60,7 +60,7 @@ data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{Message::channel_message
         ? message_header::channel_msg_flag : uint16_t{0}, Message::message_type,
-        static_cast<uint32_t>(payload.size())});
+        uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -74,14 +74,10 @@ std::optional<Message> parse(byte_span payload) {
 }
 
 // jd_session.cpp keeps the same helper in an anonymous namespace, so this
-// translation unit cannot call it. Upstream text stays on one ASCII line.
+// translation unit cannot call it. The reader takes printable ASCII only
+// (STR0_255), so upstream text is already one line; keep it short.
 std::string printable_error_code(std::string const& code) {
-    auto text = code.substr(0, 64);
-    for (auto& character : text) {
-        auto const byte = static_cast<unsigned char>(character);
-        if (byte < 0x20 || byte > 0x7e) character = '?';
-    }
-    return text;
+    return code.substr(0, 64);
 }
 
 // Shares found before the pool names the custom job. Past this, drop rather
