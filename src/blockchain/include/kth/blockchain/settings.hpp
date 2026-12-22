@@ -23,6 +23,17 @@ struct KB_API settings {
     /// Fork flags combiner.
     domain::script_flags_t enabled_flags() const;
 
+    /// A digest of what decides whether a block is valid here: the network
+    /// and the rules these settings turn on, with their dates and parameters.
+    /// A verdict on a block holds under the rules it was reached with and
+    /// under no others, so a stored one carries this. The version of the node
+    /// is no part of it: a release that leaves the rules alone keeps the
+    /// verdicts.
+    ///
+    /// A setting added to the consensus rules has to be added to it.
+    [[nodiscard]]
+    hash_digest consensus_rules_digest(domain::config::network network) const;
+
     /// Fill `checkpoints_sorted` and `max_checkpoint_height` from `checkpoints`.
     /// The constructor does it for the network's own list; call it again after
     /// replacing or extending `checkpoints` so the derived fields describe them.
@@ -110,14 +121,20 @@ struct KB_API settings {
     // in full. Whether blocks may be skipped is `trusted_checkpoint_height()`,
     // never `max_checkpoint_height`.
     bool full_validation = false;
-    // How many fully validated blocks are connected per batch. Each batch ends
-    // with the UTXO store's durability barrier, and every page the batch touched
-    // is written then; larger batches touch each page once for more blocks and
-    // keep more outputs created and spent inside the batch off the store. The
-    // batch's parsed blocks and undo data are held in memory until it is
-    // applied, which is what bounds it (about 1 GB of peak memory per 100
-    // blocks around height 450,000). 1..1000.
-    uint32_t validation_batch_blocks = 500;
+    // How much a batch of fully validated blocks holds. Each batch ends with
+    // the stores' durability barriers, which cost the same after a thousand
+    // blocks of two hundred bytes as after a thousand full ones, and every page
+    // the batch touched is written then; larger batches touch each page once
+    // for more blocks and keep more outputs created and spent inside the batch
+    // off the store. The batch's parsed blocks and undo data are held in
+    // memory until it is applied, and that follows the bytes of its blocks
+    // (about ten times them at peak), so the batch is sized by bytes: it takes
+    // the blocks that add up to no more than `validation_batch_bytes`, the
+    // first one whatever its size, and never more than
+    // `validation_batch_blocks` (1..20000). A block that would take the batch
+    // past the bytes opens the next one.
+    uint32_t validation_batch_blocks = 20'000;
+    uint64_t validation_batch_bytes = uint64_t{512} << 20;
     bool allow_collisions = true;
     bool easy_blocks = false;
     bool retarget = true;
@@ -196,6 +213,13 @@ struct KB_API settings {
     // Cantor: Faster Blocks activation MTP (2027-May-15 12:00 UTC by default).
     // Chipnet activates 2026-Nov-15; tempnet activates 2026-Oct-15.
     uint64_t cantor_activation_time = std::to_underlying(bch_cantor_activation_time);
+
+    // Peano: proposed for 2028-May-15 and not scheduled, so no network has a
+    // date for it. It would carry CHIP-2026-06 "Post-Quantum and Hybrid
+    // Signatures", a draft: from this median time past a public key may be a
+    // compound one, and only a build with the option hybrid_signatures takes
+    // a date.
+    uint64_t peano_activation_time = std::to_underlying(bch_peano_activation_time);
 
     // //????-???-?? network upgrade, defaults to 9999999999: ??? ??, ???? 12:00:00 UTC protocol upgrade
     // uint64_t unnamed_activation_time = std::to_underlying(bch_unnamed_activation_time);
