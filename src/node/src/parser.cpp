@@ -505,6 +505,32 @@ void add_settings(CLI::App& app, configuration& cfg) {
     app.add_option("--sv2.jd.health_window", cfg.sv2.jd.health_window,
         "Share results per health window, from 1 to 1024 (default 20).");
 #endif
+
+    // [zmq], BCHN's -zmqpub<topic> options. Each takes a tcp://host:port address.
+    app.add_option("--zmq.pubhashblock", cfg.zmq.pubhashblock,
+        "Publish the hash of each new tip on tcp://host:port (BCHN -zmqpubhashblock). "
+        "Needs a build with the option zmq.");
+    app.add_option("--zmq.pubhashtx", cfg.zmq.pubhashtx,
+        "Publish the hash of each transaction the mempool admits or a block adds or removes "
+        "on tcp://host:port (BCHN -zmqpubhashtx). Needs a build with the option zmq.");
+    app.add_option("--zmq.pubrawblock", cfg.zmq.pubrawblock,
+        "Publish each new tip block, serialized, on tcp://host:port (BCHN -zmqpubrawblock). "
+        "Needs a build with the option zmq.");
+    app.add_option("--zmq.pubrawtx", cfg.zmq.pubrawtx,
+        "Publish each transaction the mempool admits or a block adds or removes, serialized, "
+        "on tcp://host:port (BCHN -zmqpubrawtx). Needs a build with the option zmq.");
+    app.add_option("--zmq.pubhashblockhwm", cfg.zmq.pubhashblockhwm,
+        "hashblock messages queued for one subscriber before the next ones are dropped "
+        "(default 1000).");
+    app.add_option("--zmq.pubhashtxhwm", cfg.zmq.pubhashtxhwm,
+        "hashtx messages queued for one subscriber before the next ones are dropped "
+        "(default 1000).");
+    app.add_option("--zmq.pubrawblockhwm", cfg.zmq.pubrawblockhwm,
+        "rawblock messages queued for one subscriber before the next ones are dropped "
+        "(default 1000).");
+    app.add_option("--zmq.pubrawtxhwm", cfg.zmq.pubrawtxhwm,
+        "rawtx messages queued for one subscriber before the next ones are dropped "
+        "(default 1000).");
 }
 
 // Read KTH_* env vars once and, for the subset of names that map to CLI11
@@ -615,6 +641,18 @@ bool check_sv2([[maybe_unused]] configuration const& cfg, [[maybe_unused]] std::
         }
     }
 #endif
+    return true;
+}
+
+// A build without the feature publishes nothing, so it does not start as if
+// it did. An address the publisher cannot serve is refused here as well,
+// before the chain opens, rather than once the node is starting.
+bool check_zmq(configuration const& cfg, std::ostream& error) {
+    auto const refusal = zmq_refusal(cfg.zmq);
+    if ( ! refusal.empty()) {
+        error << "Error: " << refusal << std::endl;
+        return false;
+    }
     return true;
 }
 
@@ -841,7 +879,7 @@ bool parser::parse(int argc, char const* argv[], std::ostream& error) {
         if ( ! check_standardness_policy(configured, error) || ! check_compact_filters(configured, error)
             || ! check_proxy(configured, error) || ! check_i2p_bridge(configured, error)
             || ! check_bloom_filters(configured, error) || ! check_sv2(configured, error)
-            || ! check_wallet(configured, error)
+            || ! check_wallet(configured, error) || ! check_zmq(configured, error)
             || ! check_hybrid_signatures(configured, error)) {
             return false;
         }
@@ -921,7 +959,7 @@ bool parser::parse_from_file(kth::path const& config_path, std::ostream& error) 
     if ( ! check_standardness_policy(configured, error) || ! check_compact_filters(configured, error)
             || ! check_proxy(configured, error) || ! check_i2p_bridge(configured, error)
             || ! check_bloom_filters(configured, error) || ! check_sv2(configured, error)
-            || ! check_wallet(configured, error)
+            || ! check_wallet(configured, error) || ! check_zmq(configured, error)
             || ! check_hybrid_signatures(configured, error)) {
         return false;
     }

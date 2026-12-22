@@ -121,6 +121,7 @@ Each row maps a JSON-RPC method to its C-API function and the underlying C++
 | `getnetworkinfo` | `kth_network_settings` + `kth_blockchain_settings.byte_fee_satoshis` | `p2p_node::network_settings()` + `connection_count()` + `stopped()` |
 | `getshv` | Not exposed in the C-API | `shv_responses(requests)` |
 | `uptime` | — (it describes this server's process) | — (`full_node`'s start, on the steady clock) |
+| `getzmqnotifications` (only in a build with the option `zmq`, [zmq.md](zmq.md); the gRPC and Cap'n Proto servers have no equivalent, since each serves a fixed set of chain reads, [#890](https://github.com/k-nuth/kth/issues/890)) | — (it describes this server's settings) | — (`full_node`'s `zmq_settings`) |
 | `getrawtransaction` | `kth_chain_sync_transaction` (+ `kth_chain_sync_block_by_hash`) | `fetch_transaction(hash)` (mempool), or `fetch_block(blockhash)`; verbosity 2: `fetch_spent_outputs(blockhash, block)` (the block's undo record), or `mempool_ref().resolve()` + `get_utxo()` + `utxo_resolve()` |
 | `getblock` (verbosity 2: each transaction after the coinbase has its `fee`, in BCH, when the node has the block's undo record; a block connected at or below the checkpoint without `chain.full_validation` has none, and the field is left out) | `kth_chain_sync_block_by_hash` | `fetch_block(hash)` (flat-file block store) + `fetch_spent_outputs(hash, block)` (the block's undo record) |
 | `getblockstats` (a block of the connected chain, by hash or height; the fees, feerates and `utxo_size_inc` need the block's undo record) | `kth_chain_sync_block_by_hash` | `chain_view()` + `headers()` + `fetch_block(hash)` + `fetch_spent_outputs(hash, block)` (the block's undo record) |
@@ -440,6 +441,16 @@ an empty array is a `-32602` error.
 It reads the steady clock, so changing the system clock does not change the
 answer. The method takes no arguments: anything other than omitted params or an
 empty array is a `-32602` error.
+
+## getzmqnotifications
+
+`getzmqnotifications` returns one entry per ZeroMQ topic with an address, in
+the order `pubhashblock`, `pubhashtx`, `pubrawblock`, `pubrawtx`: `type`, the
+setting without `zmq.`, `address`, as configured, and `hwm`, its high water
+mark. With no address set it returns an empty array. The method exists only in
+a build with the option `zmq` ([zmq.md](zmq.md)); a build without it answers
+`-32601`, as BCHN built without ZeroMQ. It takes no arguments: anything other
+than omitted params or an empty array is a `-32602` error.
 
 ## getmempoolinfo
 
