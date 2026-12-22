@@ -234,6 +234,10 @@ Key files need POSIX owner-only permissions. A build for Windows refuses
   requires.
 - Closes the connection on a malformed frame, a message only a server sends, a
   message type the protocol does not define, or a client payload over 1 MiB.
+  A text field (`STR0_255`, such as the vendor or device id of
+  `SetupConnection`) holds printable ASCII only, bytes `0x20` to `0x7E`
+  (specification section 3.1). Any other byte makes the frame malformed, and
+  the node never sends one.
 
 ## Mining Protocol
 
@@ -319,8 +323,13 @@ Distribution; without `sv2.noise` its frames are plaintext too.
   and submitted even once that history is full. A share on an older job of
   the tip gets `stale-share`.
 
-Mining errors are printable strings (SV2 section 3.5 allows implementation
-specific codes):
+Mining errors are printable strings. Core Stratum V2 leaves the list of codes
+to each implementation (section 3.5). CHIP-2026-12 (Stratum V2 for Bitcoin
+Cash, Error Codes) defines four for Bitcoin Cash connections, and this node
+uses them as written: `unsupported-feature-flags` on `SetupConnection.Error`,
+and `stale-template-id`, `template-id-not-found` and `template-too-large` on
+`RequestTransactionData.Error`, described above. The other codes are those of
+this node:
 
 | Message | Code | Meaning |
 |---|---|---|
@@ -402,7 +411,8 @@ payout is always the final fallback.
 Addresses are `host:port` or `[IPv6]:port`, with an explicit port from 1 to
 65535. DNS labels are at most 63 bytes and the whole hostname at most 253;
 URLs, paths, credentials and whitespace are refused. Identities are 1 to 255
-UTF-8 bytes. Authority keys use the same Base58Check encoding described above.
+printable ASCII bytes, `0x20` to `0x7E`, as every `STR0_255` must be.
+Authority keys use the same Base58Check encoding described above.
 Each upstream always uses Noise, including when the local listener explicitly
 uses plaintext. A different signing authority, a certificate outside its
 validity window or an unauthenticated frame ends that attempt.

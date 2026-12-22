@@ -33,7 +33,7 @@ template <typename Message>
 data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{0, Message::message_type,
-        static_cast<uint32_t>(payload.size())});
+        uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -51,13 +51,9 @@ bool nonzero(hash_digest const& target) {
 }
 
 std::string printable_error_code(std::string const& code) {
-    // Upstream text reaches the log. Keep it on one bounded ASCII line.
-    auto text = code.substr(0, 64);
-    for (auto& character : text) {
-        auto const byte = static_cast<unsigned char>(character);
-        if (byte < 0x20 || byte > 0x7e) character = '?';
-    }
-    return text;
+    // Upstream text reaches the log. The reader takes printable ASCII only
+    // (STR0_255), so it is one line already; keep it short.
+    return code.substr(0, 64);
 }
 
 } // namespace

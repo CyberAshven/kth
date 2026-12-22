@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 
+#include <fmt/format.h>
 #include <spdlog/spdlog.h>
 
 #include <kth/domain/chain/compact.hpp>
@@ -21,7 +22,6 @@
 #include <kth/domain/chain/output_point.hpp>
 #include <kth/domain/chain/transaction.hpp>
 #include <kth/domain/machine/operation.hpp>
-#include <kth/domain/wallet/cashaddr.hpp>
 #include <kth/domain/wallet/payment_address.hpp>
 #include <kth/infrastructure/machine/number.hpp>
 #include <kth/infrastructure/math/hash.hpp>
@@ -55,15 +55,6 @@ bool bad_float(float value) {
     return negative || exponent == 0xffu;
 }
 
-hash_digest bytes_from(uint256_t value) {
-    hash_digest out{};
-    for (auto& byte : out) {
-        byte = static_cast<uint8_t>(value & 0xffu);
-        value >>= 8;
-    }
-    return out;
-}
-
 uint64_t share_difficulty(hash_digest const& target) {
     auto const value = to_uint256(target);
     if (value == 0) return 0;
@@ -72,30 +63,11 @@ uint64_t share_difficulty(hash_digest const& target) {
     auto const quotient = diff1->big() / value;
     auto const limit = std::numeric_limits<uint64_t>::max();
     if (quotient > limit) return limit;
-    return static_cast<uint64_t>(quotient);
+    return uint64_t(quotient);
 }
 
 hash_digest merkle_parent(hash_digest const& left, hash_digest const& right) {
     return bitcoin_hash(build_chunk({left, right}));
-}
-
-// Same branch a Template Distribution client reconstructs: the coinbase is
-// index 0, so a placeholder hash does not change any sibling on its path.
-std::vector<hash_digest> merkle_path_of(std::vector<transaction_const_ptr> const& txs) {
-    std::vector<hash_digest> hashes{null_hash};
-    hashes.reserve(txs.size() + 1);
-    for (auto const& tx : txs) hashes.push_back(tx->hash());
-    std::vector<hash_digest> path;
-    while (hashes.size() > 1) {
-        if (hashes.size() % 2 != 0) hashes.push_back(hashes.back());
-        path.push_back(hashes[1]);
-        auto const pairs = hashes.size() / 2;
-        for (size_t i = 0; i < pairs; ++i) {
-            hashes[i] = merkle_parent(hashes[2 * i], hashes[2 * i + 1]);
-        }
-        hashes.resize(pairs);
-    }
-    return path;
 }
 
 hash_digest fold_merkle(hash_digest root, std::vector<hash_digest> const& path) {
@@ -133,8 +105,8 @@ std::optional<coinbase_parts> split_coinbase(size_t height, uint32_t job_id,
         if (output_bytes > max_output_bytes) return std::nullopt;
     }
 
-    if (height > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) return std::nullopt;
-    auto const number = infrastructure::machine::number::from_int(static_cast<int64_t>(height));
+    if (height > uint64_t(std::numeric_limits<int64_t>::max())) return std::nullopt;
+    auto const number = infrastructure::machine::number::from_int(int64_t(height));
     if ( ! number) return std::nullopt;
     auto bip34 = domain::machine::operation(number->data()).to_data();
     if (bip34.empty() || bip34.size() > bip34_reserve) return std::nullopt;
@@ -173,11 +145,11 @@ std::optional<coinbase_parts> split_coinbase(size_t height, uint32_t job_id,
     auto const head = length_at + 1 + bip34.size();
     if (raw.size() < head + middle) return std::nullopt;
     if ( ! std::equal(extranonce_prefix.begin(), extranonce_prefix.end(),
-            raw.begin() + static_cast<std::ptrdiff_t>(head))) {
+            raw.begin() + ptrdiff_t(head))) {
         return std::nullopt;
     }
-    if ( ! std::all_of(raw.begin() + static_cast<std::ptrdiff_t>(head + extranonce_prefix.size()),
-            raw.begin() + static_cast<std::ptrdiff_t>(head + middle),
+    if ( ! std::all_of(raw.begin() + ptrdiff_t(head + extranonce_prefix.size()),
+            raw.begin() + ptrdiff_t(head + middle),
             [](uint8_t byte) { return byte == 0; })) {
         return std::nullopt;
     }
@@ -185,8 +157,8 @@ std::optional<coinbase_parts> split_coinbase(size_t height, uint32_t job_id,
     if (head > b0_64k_limit || raw.size() - tail > b0_64k_limit) return std::nullopt;
 
     coinbase_parts parts;
-    parts.prefix.assign(raw.begin(), raw.begin() + static_cast<std::ptrdiff_t>(head));
-    parts.suffix.assign(raw.begin() + static_cast<std::ptrdiff_t>(tail), raw.end());
+    parts.prefix.assign(raw.begin(), raw.begin() + ptrdiff_t(head));
+    parts.suffix.assign(raw.begin() + ptrdiff_t(tail), raw.end());
     parts.txid = transaction.hash();
     parts.size = raw.size();
     return parts;
@@ -292,48 +264,27 @@ std::optional<payout> payout_from_address(std::string_view address,
     return std::nullopt;
 #else
     auto const prefix = domain::wallet::payment_address::cashaddr_prefix_for(network);
-    if ( ! starts_with_prefix(address, prefix) || address.size() > prefix.size() + 1 + 53 + 8) {
+    // The prefix is required: without one the address does not say its network,
+    // and a legacy address would be read as one.
+    if ( ! starts_with_prefix(address, prefix)) {
         error = "sv2.mining.address is not a cashaddr for this network";
         return std::nullopt;
     }
-    auto const [decoded_prefix, payload] = domain::wallet::cashaddr::decode(
-        std::string{address}, std::string{prefix});
-    if (decoded_prefix != prefix || (payload.size() != 34 && payload.size() != 53)) {
-        error = "sv2.mining.address is not a cashaddr for this network";
+    auto const parsed = domain::wallet::payment_address::parse_from(address, network);
+    if ( ! parsed) {
+        error = fmt::format("sv2.mining.address: {}", parsed.error().message());
         return std::nullopt;
     }
-    data_chunk decoded;
-    uint32_t accumulator = 0;
-    unsigned bits = 0;
-    for (auto const value : payload) {
-        accumulator = (accumulator << 5) | value;
-        bits += 5;
-        if (bits >= 8) {
-            bits -= 8;
-            decoded.push_back(static_cast<uint8_t>(accumulator >> bits));
-        }
+    using domain::chain::script;
+    // Only P2SH has a 32-byte form, which the parser has checked.
+    if (parsed->hash_span().size() == hash_size) {
+        return payout{script(script::to_pay_script_hash_32_pattern(parsed->hash32()))};
     }
-    auto const version = decoded.front();
-    auto const type = version >> 3;
-    auto const size = decoded.size() - 1;
-    bool const script_hash = (type & 1) != 0;
-    // CashTokens-aware address types pay the same locking script. Only P2SH
-    // has a 32-byte hash form; silently treating P2PKH32 as P2SH would mispay.
-    if ((bits != 0 && (accumulator & ((1u << bits) - 1)) != 0)
-        || type > 3 || (size == 20 ? (version & 7) != 0 : (version & 7) != 3 || ! script_hash)) {
-        error = "sv2.mining.address is not a supported cashaddr";
-        return std::nullopt;
-    }
-    if (size == hash_size) {
-        hash_digest hash{};
-        std::copy(decoded.begin() + 1, decoded.end(), hash.begin());
-        return payout{domain::chain::script(domain::chain::script::to_pay_script_hash_32_pattern(hash))};
-    }
-    short_hash hash{};
-    std::copy(decoded.begin() + 1, decoded.end(), hash.begin());
-    return payout{domain::chain::script(script_hash
-        ? domain::chain::script::to_pay_script_hash_pattern(hash)
-        : domain::chain::script::to_pay_public_key_hash_pattern(hash))};
+    bool const script_hash = parsed->version() == domain::wallet::payment_address::mainnet_p2sh
+        || parsed->version() == domain::wallet::payment_address::testnet_p2sh;
+    return payout{script(script_hash
+        ? script::to_pay_script_hash_pattern(parsed->hash20())
+        : script::to_pay_public_key_hash_pattern(parsed->hash20()))};
 #endif
 }
 
@@ -349,7 +300,7 @@ hash_digest work_engine::choose_target(float hashrate, hash_digest const& max_ta
     auto const ceiling = to_uint256(max_target);
     if (hashrate == 0.f) return max_target;
     auto const encoded = std::bit_cast<uint32_t>(hashrate);
-    auto const exponent = static_cast<int>((encoded >> 23) & 0xffu);
+    auto const exponent = int((encoded >> 23) & 0xffu);
     uint64_t const significand = ((encoded & 0x7fffffu)
         | (exponent == 0 ? 0u : 0x800000u)) * uint64_t{share_interval_seconds};
     auto const power = exponent == 0 ? -149 : exponent - 150;
@@ -365,7 +316,7 @@ hash_digest work_engine::choose_target(float hashrate, hash_digest const& max_ta
         chosen = (chosen << shift) + (((maximum % significand) << shift) / significand);
     }
     if (chosen > ceiling) chosen = ceiling;
-    return bytes_from(chosen);
+    return to_hash_digest(chosen);
 }
 
 opened_channel work_engine::open(open_request const& request) {
@@ -402,7 +353,7 @@ opened_channel work_engine::open(open_request const& request) {
             || bip34_reserve + extranonce_prefix_size + size > coinbase_script_limit) {
             return rejected(error_extranonce_too_large);
         }
-        extranonce_size = static_cast<uint16_t>(size);
+        extranonce_size = uint16_t(size);
     }
 
     channel slot;
@@ -508,20 +459,20 @@ bool work_engine::assign_pool(channel& slot) {
             // Connections share this counter: local channel ids alone collide.
             // Stop allocating before the four-byte namespace can wrap.
             if (*pool_allocations_ > std::numeric_limits<uint32_t>::max()) return false;
-            slot.pool_allocation = static_cast<uint32_t>((*pool_allocations_)++);
+            slot.pool_allocation = uint32_t((*pool_allocations_)++);
         }
         auto const bytes = to_little_endian(*slot.pool_allocation);
-        std::copy(bytes.begin(), bytes.end(), prefix.begin() + static_cast<std::ptrdiff_t>(at));
+        std::copy(bytes.begin(), bytes.end(), prefix.begin() + ptrdiff_t(at));
     } else if (alloc >= 8) {
         auto const id = to_little_endian(slot.id);
         auto const roll = to_little_endian(slot.pool_roll);
-        std::copy(id.begin(), id.end(), prefix.begin() + static_cast<std::ptrdiff_t>(at));
+        std::copy(id.begin(), id.end(), prefix.begin() + ptrdiff_t(at));
         std::copy(roll.begin(), roll.end(), prefix.end() - 4);
     } else {
         uint32_t const packed = (slot.id & 0xffffu) | (slot.pool_roll << 16);
         auto const bytes = to_little_endian(packed);
         auto const n = std::min<size_t>(alloc, bytes.size());
-        std::copy_n(bytes.begin(), n, prefix.begin() + static_cast<std::ptrdiff_t>(at));
+        std::copy_n(bytes.begin(), n, prefix.begin() + ptrdiff_t(at));
     }
     slot.extranonce_prefix = std::move(prefix);
     slot.pool_bound = true;
@@ -584,7 +535,7 @@ std::optional<work_job> work_engine::build(channel& slot,
         || tmpl.selection.total_size > tmpl.size_limit - overhead - parts->size) {
         return std::nullopt;
     }
-    auto path = merkle_path_of(tmpl.selection.txs);
+    auto path = coinbase_merkle_branch(tmpl.selection.txs);
     if (path.size() > 255) {
         spdlog::warn("[mining] Skipping channel {}: merkle path exceeds SEQ0_255", slot.id);
         return std::nullopt;
@@ -594,7 +545,7 @@ std::optional<work_job> work_engine::build(channel& slot,
     // the newest entries and stay fewer than the history holds, so the entry
     // dropped below to make room is always a stale one.
     static_assert(tip_jobs_per_channel < max_jobs_per_channel);
-    auto live = static_cast<size_t>(std::count_if(slot.jobs.begin(), slot.jobs.end(),
+    auto live = size_t(std::count_if(slot.jobs.begin(), slot.jobs.end(),
         [](job const& item) { return item.active; }));
     for (auto& item : slot.jobs) {
         if (live < tip_jobs_per_channel) break;
@@ -780,8 +731,8 @@ share_outcome work_engine::submit(share_request const& share) {
         proof.header_hash = digest;
         proof.full_extranonce = full;
         proof.upstream_extranonce.assign(
-            full.begin() + static_cast<std::ptrdiff_t>(job->pool_prefix_length),
-            full.begin() + static_cast<std::ptrdiff_t>(width));
+            full.begin() + ptrdiff_t(job->pool_prefix_length),
+            full.begin() + ptrdiff_t(width));
         proof.prev_hash = job->prev_hash;
         proof.version = share.version;
         proof.ntime = share.ntime;

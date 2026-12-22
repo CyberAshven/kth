@@ -87,7 +87,7 @@ TEST_CASE("sv2 jd failover doubles backoff to its cap and setup alone does not r
 
 TEST_CASE("sv2 jd failover flags authority and dishonest peers for a long hold and disables incompatible peers", "[sv2 jd]") {
     for (auto const failure : {jd_failure::authority, jd_failure::dishonest}) {
-        CAPTURE(static_cast<int>(failure));
+        CAPTURE(int(failure));
         jd_failover pools(2, limits());
         REQUIRE(pools.begin(start) == 0);
         pools.fail(0, failure, "flagged peer", start);
