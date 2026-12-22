@@ -12,7 +12,6 @@
 #include <cstdio>
 #include <list>
 #include <map>
-#include <mutex>
 #include <optional>
 #include <set>
 #include <stop_token>
@@ -281,7 +280,8 @@ struct electrum_server::impl : std::enable_shared_from_this<electrum_server::imp
     service& wallet;
     domain::config::network network;
     tcp::acceptor acceptor;
-    std::mutex sockets_mutex;
+    // Read and written only on the one thread of the service's executor, where
+    // run(), serve() and close_all() are.
     std::list<std::shared_ptr<tcp::socket>> sockets;
     std::atomic<bool> stopping{false};
 
@@ -974,7 +974,6 @@ struct electrum_server::impl : std::enable_shared_from_this<electrum_server::imp
         who->open = false;
         std::error_code ignored;
         socket->close(ignored);
-        std::lock_guard<std::mutex> guard(sockets_mutex);
         sockets.remove(socket);
     }
 
@@ -983,10 +982,7 @@ struct electrum_server::impl : std::enable_shared_from_this<electrum_server::imp
             auto socket = std::make_shared<tcp::socket>(acceptor.get_executor());
             auto [ec] = co_await acceptor.async_accept(*socket, ::asio::as_tuple(::asio::use_awaitable));
             if (ec) break;
-            {
-                std::lock_guard<std::mutex> guard(sockets_mutex);
-                sockets.push_back(socket);
-            }
+            sockets.push_back(socket);
             ::asio::co_spawn(acceptor.get_executor(), [self = shared_from_this(), socket]() -> ::asio::awaitable<void> {
                 co_await self->serve(socket);
             }, ::asio::detached);
@@ -996,7 +992,6 @@ struct electrum_server::impl : std::enable_shared_from_this<electrum_server::imp
     void close_all() {
         std::error_code ignored;
         acceptor.close(ignored);
-        std::lock_guard<std::mutex> guard(sockets_mutex);
         for (auto const& socket : sockets) socket->close(ignored);
     }
 };
