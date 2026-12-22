@@ -59,7 +59,6 @@
 #include <kth/infrastructure/math/uint256.hpp>
 
 #include <kth/infrastructure/message/message_tools.hpp>
-#include <kth/infrastructure/message/messages.hpp>
 #include <kth/infrastructure/message/network_address.hpp>
 
 #include <kth/infrastructure/unicode/console_streambuf.hpp>
@@ -116,6 +115,8 @@
 #include <kth/infrastructure/utility/threadpool.hpp>
 #include <kth/infrastructure/utility/timer.hpp>
 #include <kth/infrastructure/utility/track.hpp>
+#include <kth/infrastructure/utility/bit_reader.hpp>
+#include <kth/infrastructure/utility/bit_writer.hpp>
 #include <kth/infrastructure/utility/byte_reader.hpp>
 #include <kth/infrastructure/utility/byte_writer.hpp>
 #include <kth/infrastructure/utility/writer.hpp>

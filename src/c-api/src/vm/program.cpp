@@ -131,6 +131,11 @@ kth_script_execution_context_const_t kth_vm_program_context(kth_program_const_t 
     return opt.has_value() ? &(*opt) : nullptr;
 }
 
+kth_operation_list_const_t kth_vm_program_operations(kth_program_const_t self) {
+    KTH_PRECONDITION(self != nullptr);
+    return &(kth::cpp_ref<cpp_t>(self).operations());
+}
+
 kth_script_const_t kth_vm_program_get_script(kth_program_const_t self) {
     KTH_PRECONDITION(self != nullptr);
     return &(kth::cpp_ref<cpp_t>(self).get_script());
@@ -181,6 +186,15 @@ kth_bool_t kth_vm_program_closed(kth_program_const_t self) {
 kth_bool_t kth_vm_program_succeeded(kth_program_const_t self) {
     KTH_PRECONDITION(self != nullptr);
     return kth::bool_to_int(kth::cpp_ref<cpp_t>(self).succeeded());
+}
+
+
+// Setters
+
+void kth_vm_program_set_sighash_cache(kth_program_mut_t self, kth_sighash_cache_mut_t shared) {
+    KTH_PRECONDITION(self != nullptr);
+    auto const shared_cpp = (shared != nullptr ? &kth::cpp_ref<kth::domain::chain::sighash_cache>(shared) : nullptr);
+    kth::cpp_ref<cpp_t>(self).set_sighash_cache(shared_cpp);
 }
 
 
