@@ -51,7 +51,7 @@ Message decode(data_chunk const& frame) {
 
 jd_declaration::result process(jd_declaration& state, jd_peer peer,
     uint16_t extension_type, uint8_t type, data_chunk const& payload) {
-    return state.process(peer, {extension_type, type, static_cast<uint32_t>(payload.size())}, payload);
+    return state.process(peer, {extension_type, type, uint32_t(payload.size())}, payload);
 }
 
 template <typename Message>
@@ -146,6 +146,7 @@ void require_failure(jd_declaration& state, jd_declaration::result const& result
     REQUIRE_FALSE(result.error.empty());
     REQUIRE(result.mining.empty());
     REQUIRE(result.declaration.empty());
+    REQUIRE(result.verify.empty());
     REQUIRE_FALSE(result.progress);
     REQUIRE_FALSE(result.accepted);
     REQUIRE_FALSE(state.pending());
@@ -257,7 +258,7 @@ void refuse_incomplete(Message const& message, jd_peer peer, Factory factory) {
     for (size_t size = 0; size < bytes.size(); ++size) {
         CAPTURE(Message::message_type, size);
         auto state = factory();
-        data_chunk const partial(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size));
+        data_chunk const partial(bytes.begin(), bytes.begin() + ptrdiff_t(size));
         require_failure(state, process(state, peer, extension<Message>(), Message::message_type, partial));
     }
     auto state = factory();
@@ -342,7 +343,7 @@ TEST_CASE("sv2 JD modes install the same local template and whole-revenue pool c
         REQUIRE(custom.coinbase_prefix == state.work()->coinbase_prefix);
         REQUIRE(custom.coinbase_tx_outputs == state.work()->coinbase_tx_outputs);
         REQUIRE(custom.merkle_path == state.work()->merkle_path);
-        auto const height = infrastructure::machine::number::from_int(static_cast<int64_t>(tmpl.height));
+        auto const height = infrastructure::machine::number::from_int(int64_t(tmpl.height));
         REQUIRE(height);
         auto const bip34 = domain::machine::operation(height->data()).to_data();
         REQUIRE(custom.coinbase_prefix.size() >= bip34.size());
@@ -385,7 +386,7 @@ TEST_CASE("sv2 JD modes install the same local template and whole-revenue pool c
 }
 
 TEST_CASE("sv2 JD refuses unusable token outputs before any declaration or custom job", "[sv2 jd]") {
-    for (unsigned variant = 0; variant < 12; ++variant) {
+    for (uint32_t variant = 0; variant < 12; ++variant) {
         CAPTURE(variant);
         auto state = allocating();
         auto response = allocation();
@@ -459,7 +460,7 @@ TEST_CASE("sv2 JD bounds local input and refuses replacing an outstanding declar
         jd_declaration state(identity, true);
         require_failure(state, state.start(mining_template(), channel()));
     }
-    for (unsigned variant = 0; variant < 4; ++variant) {
+    for (uint32_t variant = 0; variant < 4; ++variant) {
         CAPTURE(variant);
         auto upstream = channel();
         if (variant == 0) upstream.group_channel_id = upstream.channel_id;
@@ -469,7 +470,7 @@ TEST_CASE("sv2 JD bounds local input and refuses replacing an outstanding declar
         jd_declaration state("worker", true);
         require_failure(state, state.start(mining_template(), upstream));
     }
-    for (unsigned variant = 0; variant < 3; ++variant) {
+    for (uint32_t variant = 0; variant < 3; ++variant) {
         CAPTURE(variant);
         auto tmpl = mining_template();
         if (variant == 0) tmpl.selection.txs.front().reset();
@@ -548,7 +549,7 @@ TEST_CASE("sv2 JD keeps unknown extensions inert and all core frame directions s
     REQUIRE_FALSE(ignored.progress);
     REQUIRE(state.pending());
     REQUIRE_FALSE(state.work());
-    for (unsigned variant = 0; variant < 5; ++variant) {
+    for (uint32_t variant = 0; variant < 5; ++variant) {
         CAPTURE(variant);
         auto current = allocating();
         auto const bytes = to_data_chunk(allocation());
@@ -556,7 +557,7 @@ TEST_CASE("sv2 JD keeps unknown extensions inert and all core frame directions s
         if (variant == 1) require_failure(current, process(current, jd_peer::declaration,
             message_header::channel_msg_flag, allocate_mining_job_token_success::message_type, bytes));
         if (variant == 2) require_failure(current, current.process(jd_peer::declaration,
-            {0, allocate_mining_job_token_success::message_type, static_cast<uint32_t>(bytes.size() + 1)}, bytes));
+            {0, allocate_mining_job_token_success::message_type, uint32_t(bytes.size() + 1)}, bytes));
         if (variant == 3) require_failure(current, process(current, jd_peer::declaration,
             0x4000, 0x51, data_chunk(jd_message_max_payload + 1, 0)));
         if (variant == 4) require_failure(current, process(current, jd_peer::declaration,
@@ -575,7 +576,7 @@ TEST_CASE("sv2 JD declaration refusals and invalid missing transaction requests 
         declare_mining_job_error{1, "unknown-pool-policy", {1, 2}});
     require_failure(refused, refusal);
     REQUIRE(refusal.error.find("unknown-pool-policy") != std::string::npos);
-    for (unsigned variant = 0; variant < 7; ++variant) {
+    for (uint32_t variant = 0; variant < 7; ++variant) {
         CAPTURE(variant);
         auto state = declaring();
         if (variant == 0) require_failure(state, process(state, jd_peer::declaration,
@@ -606,7 +607,7 @@ TEST_CASE("sv2 JD custom job replies must match the channel request and directio
     auto const refusal = process(refused, jd_peer::mining, set_custom_mining_job_error{7, 1, "policy-refused"});
     require_failure(refused, refusal);
     REQUIRE(refusal.error.find("policy-refused") != std::string::npos);
-    for (unsigned variant = 0; variant < 6; ++variant) {
+    for (uint32_t variant = 0; variant < 6; ++variant) {
         CAPTURE(variant);
         auto state = installing();
         if (variant == 0) require_failure(state, process(state, jd_peer::mining,
@@ -768,6 +769,22 @@ TEST_CASE("sv2 JD payout request names sv2.coinbase_tag as the operator, not in 
         tag.begin(), tag.end()) == request.coinbase_script_head.end());
 }
 
+TEST_CASE("sv2 JD payout request leaves out a coinbase tag its text field cannot carry", "[sv2 jd]") {
+    // operator_name is printable ASCII: 0x7e is its last byte, 0x7f is past it.
+    for (auto const& [name, sent] : {std::pair<std::string, bool>{"Pool ~", true},
+            std::pair<std::string, bool>{"Pool \x7f", false},
+            std::pair<std::string, bool>{"Caf\xc3\xa9", false}}) {
+        CAPTURE(name);
+        jd_declaration state("account.worker", true, node::mining::coinbase_tag_bytes(name));
+        state.use_payout_outputs(true);
+        REQUIRE(state.start(mining_template(), channel()).error.empty());
+        auto const allocated = process(state, jd_peer::declaration, allocation());
+        REQUIRE(allocated.error.empty());
+        auto const request = decode<request_payout_outputs>(allocated.declaration);
+        REQUIRE(request.operator_name == (sent ? name : std::string{}));
+    }
+}
+
 TEST_CASE("sv2 JD payout script head stays within the extension's 23 bytes", "[sv2 jd]") {
     // The largest height the request's U32 field holds needs a five-byte script
     // number, so the head is at most 11 bytes whatever the generation.
@@ -830,7 +847,7 @@ TEST_CASE("sv2 JD exact payout outputs are the declared coinbase, in order", "[s
                 + upstream.extranonce_size);
             REQUIRE(std::equal(prefix.begin(), prefix.end(), script.begin()));
             REQUIRE(std::equal(upstream.extranonce_prefix.begin(), upstream.extranonce_prefix.end(),
-                script.begin() + std::ptrdiff_t(prefix.size())));
+                script.begin() + ptrdiff_t(prefix.size())));
             auto const installed = process(state, jd_peer::declaration,
                 declare_mining_job_success{1, {9, 8}});
             REQUIRE(installed.error.empty());
@@ -933,7 +950,7 @@ TEST_CASE("sv2 JD rejects a payout success that is not the reserved revenue", "[
     REQUIRE(with_token.error.find("invalid payout outputs") != std::string::npos);
 
     auto tall = mining_template();
-    tall.height = static_cast<size_t>(std::numeric_limits<uint32_t>::max()) + 1;
+    tall.height = size_t(std::numeric_limits<uint32_t>::max()) + 1;
     jd_declaration height("account.worker", true);
     height.use_payout_outputs(true);
     REQUIRE(height.start(tall, channel()).error.empty());
@@ -1142,10 +1159,18 @@ TEST_CASE("sv2 JD stale payout outputs allocate again after a notice and wait wi
         REQUIRE(retried.error.empty());
         REQUIRE(decode<allocate_mining_job_token>(retried.declaration).request_id == i + 2);
     }
+    // The ninth stale notice in a row is not a failure either: the
+    // declaration waits, keeps nothing pending, and starts again as new.
     REQUIRE(process(capped, jd_peer::declaration, payout_outputs_stale{}).error.empty());
     auto const unsettled = process(capped, jd_peer::declaration, allocation(9));
-    require_failure(capped, unsettled);
-    REQUIRE(unsettled.error.find("not settled") != std::string::npos);
+    REQUIRE(unsettled.error.empty());
+    REQUIRE(unsettled.deferred);
+    REQUIRE(unsettled.declaration.empty());
+    REQUIRE_FALSE(capped.pending());
+    REQUIRE(capped.has_template());
+    auto const restarted = capped.start(mining_template(), channel());
+    REQUIRE(restarted.error.empty());
+    REQUIRE(decode<allocate_mining_job_token>(restarted.declaration).request_id == 10);
 }
 
 TEST_CASE("sv2 JD other payout refusals fall back and leave the base path alone", "[sv2 jd]") {
@@ -1412,7 +1437,7 @@ TEST_CASE("sv2 JD exact payout outputs refuse a coinbase version outside 1..2", 
 }
 
 TEST_CASE("sv2 JD exact payout outputs refuse a coinbase that is not final", "[sv2 jd]") {
-    auto const height = static_cast<uint32_t>(mining_template().height);
+    auto const height = uint32_t(mining_template().height);
     REQUIRE(height > 0);
 
     auto refused = requesting();
@@ -1521,7 +1546,7 @@ TEST_CASE("sv2 JD payout coinbase prefix that does not start with the sent head 
         {"another generation", answered_prefix(2)},
         {"tag before the head", [&] {
             auto prefix = answered_prefix(1);
-            std::rotate(prefix.begin(), prefix.begin() + std::ptrdiff_t(head.size()), prefix.end());
+            std::rotate(prefix.begin(), prefix.begin() + ptrdiff_t(head.size()), prefix.end());
             return prefix;
         }()},
     };
@@ -1687,4 +1712,234 @@ TEST_CASE("sv2 JD stale notice after DeclareMiningJob.Success allocates again fo
         expect_next_allocation(process(state, jd_peer::mining,
             set_custom_mining_job_success{custom.channel_id, custom.request_id, 123}));
     }
+}
+
+namespace {
+
+// A payout declaration whose outputs wait for the verify node. Its
+// VerifyPayoutOutputs is checked here field by field against the request.
+jd_declaration verifying(bool full = true, data_chunk coinbase_tag = {}) {
+    jd_declaration state("account.worker", full, std::move(coinbase_tag));
+    state.use_payout_outputs(true);
+    state.use_verification(true);
+    REQUIRE(state.start(mining_template(), channel()).error.empty());
+    auto const allocated = process(state, jd_peer::declaration, allocation());
+    REQUIRE(allocated.error.empty());
+    REQUIRE(allocated.verify.empty());
+    auto const request = decode<request_payout_outputs>(allocated.declaration);
+    auto const answered = process(state, jd_peer::declaration, payout_success(1, paid_outputs(), true));
+    REQUIRE(answered.error.empty());
+    REQUIRE(answered.progress);
+    REQUIRE(answered.declaration.empty());
+    REQUIRE(answered.mining.empty());
+    REQUIRE_FALSE(answered.deferred);
+    auto const verify = decode<verify_payout_outputs>(answered.verify);
+    REQUIRE(verify.request_id == request.request_id);
+    REQUIRE(verify.mining_job_token == request.mining_job_token);
+    REQUIRE(verify.user_identifier == "account.worker");
+    REQUIRE(verify.available_payout_value == request.available_payout_value);
+    REQUIRE(verify.height == request.height);
+    REQUIRE(verify.prev_hash == request.prev_hash);
+    REQUIRE(verify.nbits == request.nbits);
+    REQUIRE(verify.coinbase_script_head == request.coinbase_script_head);
+    REQUIRE(verify.operator_name == request.operator_name);
+    REQUIRE(verify.node_subversion == request.node_subversion);
+    // Nothing reaches the pool or downstream miners before the answer.
+    REQUIRE(state.pending());
+    REQUIRE_FALSE(state.work());
+    REQUIRE_FALSE(state.can_push_solution());
+    return state;
+}
+
+TEST_CASE("sv2 JD names the operator to the verify node as it does to the pool", "[sv2 jd]") {
+    // Without it the verify node would write another tag and find other outputs.
+    // verifying() compares the two requests field by field.
+    auto state = verifying(true, node::mining::coinbase_tag_bytes("My Pool"));
+    REQUIRE(state.pending());
+}
+
+// The answer of the verify node, equal to the pool answer of verifying().
+verify_payout_outputs_success verified(uint32_t id = 1) {
+    auto const pool = payout_success(id, paid_outputs(), true);
+    return {pool.request_id, pool.flags, pool.coinbase_tx_version,
+        pool.coinbase_tx_input_sequence, pool.coinbase_tx_locktime,
+        pool.coinbase_tx_outputs, pool.coinbase_prefix};
+}
+
+} // namespace
+
+TEST_CASE("sv2 JD declares payout outputs only after the verify node computes the same", "[sv2 jd]") {
+    for (bool const full : {false, true}) {
+        CAPTURE(full);
+        auto state = verifying(full);
+        auto const result = process(state, jd_peer::verify, verified());
+        REQUIRE(result.error.empty());
+        REQUIRE(result.progress);
+        REQUIRE(result.verify.empty());
+        REQUIRE(state.work());
+        REQUIRE(state.work()->outputs == paid_outputs());
+        REQUIRE(state.work()->coinbase_prefix == answered_prefix(1));
+        REQUIRE(state.work()->coinbase_version == 2);
+        REQUIRE(state.work()->upstream_channel_id == channel().channel_id);
+        if (full) {
+            REQUIRE(result.mining.empty());
+            auto const declaration = decode<declare_mining_job>(result.declaration);
+            REQUIRE(declaration.request_id == 1);
+            REQUIRE(declaration.mining_job_token == data_chunk{1, 2, 3});
+            REQUIRE(declared_coinbase(declaration.coinbase_tx_prefix,
+                declaration.coinbase_tx_suffix).outputs() == paid_outputs());
+        } else {
+            REQUIRE(result.declaration.empty());
+            auto const custom = decode<set_custom_mining_job>(result.mining);
+            REQUIRE(custom.request_id == 1);
+            REQUIRE(custom.mining_job_token == data_chunk{1, 2, 3});
+            REQUIRE(read_outputs(custom.coinbase_tx_outputs) == paid_outputs());
+        }
+    }
+
+    // Off by default, and a switch while a declaration is in flight waits for
+    // the next one: this payout answer is declared at once.
+    auto direct = requesting();
+    direct.use_verification(true);
+    auto const declared = process(direct, jd_peer::declaration, payout_success(1, paid_outputs(), true));
+    REQUIRE(declared.error.empty());
+    REQUIRE(declared.verify.empty());
+    REQUIRE(decode<declare_mining_job>(declared.declaration).request_id == 1);
+}
+
+TEST_CASE("sv2 JD falls back when the verify node computes other payout outputs", "[sv2 jd]") {
+    std::vector<verify_payout_outputs_success> differing(6, verified());
+    differing[0].flags = 0;
+    differing[1].coinbase_tx_version = 1;
+    differing[2].coinbase_tx_input_sequence = 0xffffffffu;
+    differing[3].coinbase_tx_locktime = 99;
+    differing[4].coinbase_tx_outputs.back() = 0x53;
+    differing[5].coinbase_prefix.pop_back();
+    for (size_t i = 0; i < differing.size(); ++i) {
+        CAPTURE(i);
+        auto state = verifying();
+        auto const refused = process(state, jd_peer::verify, differing[i]);
+        require_failure(state, refused);
+        REQUIRE(refused.error == "the verify node computed other payout outputs than the pool");
+        REQUIRE(state.has_template());
+    }
+}
+
+TEST_CASE("sv2 JD waits on verify errors that pass by themselves and falls back on the rest", "[sv2 jd]") {
+    for (auto const code : {error_verify_rate_limited, error_unknown_anchor, error_stale_payout_outputs}) {
+        CAPTURE(code);
+        auto state = verifying();
+        auto const waited = process(state, jd_peer::verify,
+            verify_payout_outputs_error{1, std::string(code)});
+        REQUIRE(waited.error.empty());
+        REQUIRE(waited.deferred);
+        REQUIRE(waited.declaration.empty());
+        REQUIRE(waited.mining.empty());
+        REQUIRE(waited.verify.empty());
+        REQUIRE_FALSE(state.pending());
+        REQUIRE_FALSE(state.work());
+        REQUIRE(state.has_template());
+        // The attempt is over: a late answer to it changes nothing.
+        auto const late = process(state, jd_peer::verify, verified());
+        REQUIRE(late.error.empty());
+        REQUIRE_FALSE(late.progress);
+        // The next declaration asks for a new token.
+        auto const again = state.start(mining_template(), channel());
+        REQUIRE(decode<allocate_mining_job_token>(again.declaration).request_id == 2);
+    }
+    for (char const* code : {"invalid-mining-job-token", "invalid-request",
+            "payout-outputs-too-large", "payout-outputs-unavailable", "verify-rate-limite"}) {
+        CAPTURE(code);
+        auto state = verifying();
+        auto const refused = process(state, jd_peer::verify, verify_payout_outputs_error{1, code});
+        require_failure(state, refused);
+        REQUIRE(refused.error == std::string("payout outputs verification refused: ") + code);
+    }
+}
+
+TEST_CASE("sv2 JD verify replies must match the request, the peer and the state", "[sv2 jd]") {
+    auto wrong_id = verifying();
+    require_failure(wrong_id, process(wrong_id, jd_peer::verify, verified(2)));
+    auto wrong_error_id = verifying();
+    require_failure(wrong_error_id, process(wrong_error_id, jd_peer::verify,
+        verify_payout_outputs_error{2, std::string(error_unknown_anchor)}));
+
+    // The pool does not answer for the verify node, nor the other way round.
+    auto from_pool = verifying();
+    require_failure(from_pool, process(from_pool, jd_peer::declaration, verified()));
+    auto pool_answer = verifying();
+    require_failure(pool_answer, process(pool_answer, jd_peer::verify,
+        payout_success(1, paid_outputs(), true)));
+    auto second_pool_answer = verifying();
+    require_failure(second_pool_answer, process(second_pool_answer, jd_peer::declaration,
+        payout_success(1, paid_outputs(), true)));
+    auto notice = verifying();
+    require_failure(notice, process(notice, jd_peer::verify, payout_outputs_stale{}));
+    auto base = verifying();
+    require_failure(base, process(base, jd_peer::verify, allocation()));
+    auto channel_bit = verifying();
+    auto const bytes = to_data_chunk(verified());
+    require_failure(channel_bit, process(channel_bit, jd_peer::verify,
+        uint16_t(requested_payout_outputs_extension | message_header::channel_msg_flag),
+        verify_payout_outputs_success::message_type, bytes));
+
+    // An answer before the pool answered is not owed yet.
+    auto early = requesting();
+    require_failure(early, process(early, jd_peer::verify, verified()));
+    auto idle = allocating();
+    require_failure(idle, process(idle, jd_peer::verify, verified()));
+
+    refuse_incomplete(verified(), jd_peer::verify, [] { return verifying(); });
+    refuse_incomplete(verify_payout_outputs_error{1, "unknown-anchor"}, jd_peer::verify,
+        [] { return verifying(); });
+}
+
+TEST_CASE("sv2 JD stale notice while verifying allocates again after the verify reply", "[sv2 jd]") {
+    for (bool const agreed : {true, false}) {
+        CAPTURE(agreed);
+        auto state = verifying();
+        auto const noted = process(state, jd_peer::declaration, payout_outputs_stale{});
+        REQUIRE(noted.error.empty());
+        REQUIRE(noted.declaration.empty());
+        REQUIRE(noted.verify.empty());
+        REQUIRE(state.pending());
+        // The reply owed is consumed, then a new token is asked for.
+        auto const restarted = agreed
+            ? process(state, jd_peer::verify, verified())
+            : process(state, jd_peer::verify, verify_payout_outputs_error{1, "invalid-request"});
+        REQUIRE(restarted.error.empty());
+        REQUIRE(restarted.verify.empty());
+        REQUIRE(restarted.mining.empty());
+        REQUIRE(decode<allocate_mining_job_token>(restarted.declaration).request_id == 2);
+        REQUIRE(state.pending());
+        REQUIRE_FALSE(state.work());
+    }
+}
+
+TEST_CASE("sv2 JD ignores a verify reply for a superseded declaration", "[sv2 jd]") {
+    auto state = verifying();
+    state.supersede();
+    REQUIRE_FALSE(state.pending());
+    auto const restarted = state.start(mining_template(), channel());
+    REQUIRE(decode<allocate_mining_job_token>(restarted.declaration).request_id == 2);
+    auto const late = process(state, jd_peer::verify, verified(1));
+    REQUIRE(late.error.empty());
+    REQUIRE_FALSE(late.progress);
+    REQUIRE(late.declaration.empty());
+    REQUIRE(state.pending());
+    REQUIRE_FALSE(state.work());
+    auto const late_error = process(state, jd_peer::verify,
+        verify_payout_outputs_error{1, "invalid-request"});
+    REQUIRE(late_error.error.empty());
+    REQUIRE(state.pending());
+}
+
+TEST_CASE("sv2 JD takes a SetTarget sent while verifying for the declared job", "[sv2 jd]") {
+    auto later = target();
+    later.back() = 0x12;
+    auto state = verifying();
+    state.note_target(later);
+    REQUIRE(process(state, jd_peer::verify, verified()).error.empty());
+    REQUIRE(state.work());
+    REQUIRE(state.work()->upstream_target == later);
 }

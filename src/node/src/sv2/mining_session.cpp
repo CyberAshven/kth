@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <string>
-#include <string_view>
 #include <utility>
 
 #include <kth/domain/chain/output.hpp>
@@ -35,7 +34,7 @@ template <typename Message>
 data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{channel_extension<Message>(), Message::message_type,
-        static_cast<uint32_t>(payload.size())});
+        uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -46,13 +45,6 @@ std::optional<Message> parse(byte_span payload) {
     auto message = Message::from_data(source);
     if ( ! message || ! source.is_exhausted()) return std::nullopt;
     return std::move(*message);
-}
-
-bool printable_ascii(std::string_view text) {
-    for (unsigned char const byte : text) {
-        if (byte < 0x20 || byte > 0x7e) return false;
-    }
-    return true;
 }
 
 template <typename Message>
@@ -364,7 +356,8 @@ mining_session::result mining_session::process(message_header const& header, byt
         }
         case close_channel::message_type: {
             auto const message = parse<close_channel>(payload);
-            if ( ! message || ! printable_ascii(message->reason_code)) return close();
+            // The reader refuses a reason that is not printable ASCII.
+            if ( ! message) return close();
             // No error is defined for an unknown id. The next message still runs.
             (void)engine_.close(message->channel_id);
             auto const removed = std::remove_if(pending_.begin(), pending_.end(),

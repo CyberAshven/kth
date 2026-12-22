@@ -114,6 +114,50 @@ TEST_CASE("sv2 Noise settings parse and default to plaintext", "[configuration t
     CHECK(offline.configured.sv2.certificate_file == "provider.cert");
 }
 
+TEST_CASE("sv2 certificate signing is a command line option with a key", "[configuration tests][parser][sv2 noise]") {
+    auto const key = std::string(64, 'a');
+    node::parser signing(domain::config::network::regtest);
+    char const* argv[]{"kth", "--network", "regtest", "--sv2-sign-certificate", key.c_str()};
+    std::ostringstream error;
+    auto const parsed = signing.parse(5, argv, error);
+    INFO(error.str());
+    REQUIRE(parsed);
+    CHECK(signing.configured.sv2_sign_certificate == key);
+
+    // An empty key is refused, not taken as no command, which would start
+    // the node instead of signing.
+    node::parser empty(domain::config::network::regtest);
+    char const* empty_argv[]{"kth", "--network", "regtest", "--sv2-sign-certificate", ""};
+    std::ostringstream empty_error;
+    CHECK_FALSE(empty.parse(5, empty_argv, empty_error));
+    CHECK(empty_error.str().find("names the static public key to sign") != std::string::npos);
+
+    // From a settings file it would turn every start into a signing run: the
+    // file is refused, as a file and as --config.
+    config_file file("sv2_sign", "sv2-sign-certificate=" + key);
+    node::parser from_file(domain::config::network::regtest);
+    std::ostringstream file_error;
+    CHECK_FALSE(from_file.parse_from_file(file.path(), file_error));
+    CHECK(file_error.str().find("sv2-sign-certificate") != std::string::npos);
+    CHECK(from_file.configured.sv2_sign_certificate.empty());
+
+    auto const path = file.path().string();
+    node::parser with_config(domain::config::network::regtest);
+    char const* config_argv[]{"kth", "--network", "regtest", "--config", path.c_str()};
+    std::ostringstream config_error;
+    CHECK_FALSE(with_config.parse(5, config_argv, config_error));
+    CHECK(config_error.str().find("sv2-sign-certificate") != std::string::npos);
+    CHECK(with_config.configured.sv2_sign_certificate.empty());
+
+    // Nor is it written out among the settings: no line for it and not the
+    // key. Its name alone is there, in the descriptions of sv2.certificate
+    // and sv2.certificate_lifetime.
+    auto const settings = signing.settings_text();
+    CHECK(settings.find(key) == std::string::npos);
+    CHECK_FALSE(settings.starts_with("sv2-sign-certificate"));
+    CHECK(settings.find("\nsv2-sign-certificate") == std::string::npos);
+}
+
 TEST_CASE("sv2 Noise settings that need no file are refused by the parser", "[configuration tests][parser][sv2 noise]") {
     // Refused before the node starts anything: no database, no key file.
     struct refusal {
@@ -205,23 +249,28 @@ TEST_CASE("sv2 JD settings survive network selection config copying and command 
         "--sv2.jd.mining_authority_public_key", "pool-pin",
         "--sv2.jd.jds_address", "[::1]:3334",
         "--sv2.jd.jds_authority_public_key", "jds-pin",
+        "--sv2.jd.verify_address", "verify.example:3335",
+        "--sv2.jd.verify_authority_public_key", "verify-pin",
         "--sv2.jd.user_identity", "account.worker", "--sv2.jd.mode", "full-template",
         "--sv2.jd.response_timeout_seconds", "12"};
     std::ostringstream error;
-    REQUIRE(parser.parse(18, argv, error));
+    REQUIRE(parser.parse(22, argv, error));
     auto const& selected = parser.configured.sv2.jd;
     CHECK(selected.enabled);
     CHECK(selected.mining_address == "pool.example:3333");
     CHECK(selected.mining_authority_public_key == "pool-pin");
     CHECK(selected.jds_address == "[::1]:3334");
     CHECK(selected.jds_authority_public_key == "jds-pin");
+    CHECK(selected.verify_address == "verify.example:3335");
+    CHECK(selected.verify_authority_public_key == "verify-pin");
     CHECK(selected.user_identity == "account.worker");
     CHECK(selected.mode == "full-template");
     CHECK(selected.response_timeout_seconds == 12u);
 
     config_file file("sv2_jd", "sv2.jd.enabled=true\nsv2.jd.mining_address=pool.example:4444\n"
         "sv2.jd.mining_authority_public_key=configured-pool-pin\nsv2.jd.jds_address=jds.example:4445\n"
-        "sv2.jd.jds_authority_public_key=configured-jds-pin\nsv2.jd.user_identity=configured-worker\n"
+        "sv2.jd.jds_authority_public_key=configured-jds-pin\nsv2.jd.verify_address=verify.example:4446\n"
+        "sv2.jd.verify_authority_public_key=configured-verify-pin\nsv2.jd.user_identity=configured-worker\n"
         "sv2.jd.mode=full-template\nsv2.jd.response_timeout_seconds=19");
     node::parser from_file(domain::config::network::regtest);
     REQUIRE(from_file.parse_from_file(file.path(), error));
@@ -231,6 +280,8 @@ TEST_CASE("sv2 JD settings survive network selection config copying and command 
     CHECK(copied.sv2.jd.mining_authority_public_key == "configured-pool-pin");
     CHECK(copied.sv2.jd.jds_address == "jds.example:4445");
     CHECK(copied.sv2.jd.jds_authority_public_key == "configured-jds-pin");
+    CHECK(copied.sv2.jd.verify_address == "verify.example:4446");
+    CHECK(copied.sv2.jd.verify_authority_public_key == "configured-verify-pin");
     CHECK(copied.sv2.jd.user_identity == "configured-worker");
     CHECK(copied.sv2.jd.mode == "full-template");
     CHECK(copied.sv2.jd.response_timeout_seconds == 19u);

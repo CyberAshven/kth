@@ -32,7 +32,7 @@ constexpr uint16_t extension() {
 
 jd_session::result process(jd_session& session, uint16_t extension_type,
     uint8_t type, data_chunk const& payload) {
-    return session.process({extension_type, type, static_cast<uint32_t>(payload.size())}, payload);
+    return session.process({extension_type, type, uint32_t(payload.size())}, payload);
 }
 
 template <typename Message>
@@ -148,7 +148,7 @@ void refuse_incomplete(Message const& message, Factory factory) {
     for (size_t size = 0; size < bytes.size(); ++size) {
         CAPTURE(Message::message_type, size);
         auto session = factory();
-        data_chunk const short_bytes(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size));
+        data_chunk const short_bytes(bytes.begin(), bytes.begin() + ptrdiff_t(size));
         require_closed(session, process(session, extension<Message>(), Message::message_type, short_bytes));
     }
     auto session = factory();
@@ -267,7 +267,7 @@ TEST_CASE("sv2 jd setup refuses wrong versions flags directions and malformed re
 }
 
 TEST_CASE("sv2 jd extended channel replies must match and leave bounded extranonce space", "[sv2 jd]") {
-    for (unsigned variant = 0; variant < 6; ++variant) {
+    for (uint32_t variant = 0; variant < 6; ++variant) {
         CAPTURE(variant);
         auto success = opened();
         if (variant == 0) success.request_id = 2;
@@ -340,12 +340,12 @@ TEST_CASE("sv2 jd names full-template when a JDS refuses coinbase-only setup", "
 }
 
 TEST_CASE("sv2 jd refusal diagnostics retain bounded printable upstream error codes", "[sv2 jd]") {
-    std::string const controls{'\0', '\t', '\n', '\r', '\x1b', '\x7f'};
     auto const cases = std::vector<std::pair<std::string, std::string>>{
         {"min-extranonce-size-too-large", "min-extranonce-size-too-large"},
         {"unsupported-feature-flags", "unsupported-feature-flags"},
         {" ~", " ~"}, {"", ""},
-        {controls + "\xc3\xa9", "????????"},
+        {std::string(64, 'x'), std::string(64, 'x')},
+        {std::string(65, 'x'), std::string(64, 'x')},
         {std::string(255, 'x'), std::string(64, 'x')}};
     for (auto const& [code, printable] : cases) {
         CAPTURE(code.size());
@@ -354,17 +354,32 @@ TEST_CASE("sv2 jd refusal diagnostics retain bounded printable upstream error co
             auto const refused = process(setup, setup_connection_error{0, code});
             require_closed(setup, refused);
             REQUIRE(refused.error == "upstream refused setup (" + printable + ")");
-            REQUIRE(std::all_of(refused.error.begin(), refused.error.end(), [](unsigned char byte) {
-                return byte >= 0x20 && byte <= 0x7e;
-            }));
         }
         auto channel = opening();
         auto const refused = process(channel, open_mining_channel_error{1, code});
         require_closed(channel, refused);
         REQUIRE(refused.error == "upstream refused extended channel (" + printable + ")");
-        REQUIRE(std::all_of(refused.error.begin(), refused.error.end(), [](unsigned char byte) {
-            return byte >= 0x20 && byte <= 0x7e;
-        }));
+    }
+    // A code that is not printable ASCII is not a STR0_255: the frame is
+    // malformed. The code is the last field, so its last byte is patched.
+    for (uint8_t const byte : {uint8_t{0x00}, uint8_t{0x1f}, uint8_t{0x7f}, uint8_t{0x80}}) {
+        CAPTURE(int(byte));
+        for (auto const peer : {jd_peer::mining, jd_peer::declaration}) {
+            auto setup = waiting(peer);
+            auto bytes = to_data_chunk(setup_connection_error{0, "x"});
+            bytes.back() = byte;
+            auto const refused = process(setup, extension<setup_connection_error>(),
+                setup_connection_error::message_type, bytes);
+            require_closed(setup, refused);
+            REQUIRE(refused.error == "malformed upstream setup error");
+        }
+        auto channel = opening();
+        auto bytes = to_data_chunk(open_mining_channel_error{1, "x"});
+        bytes.back() = byte;
+        auto const refused = process(channel, extension<open_mining_channel_error>(),
+            open_mining_channel_error::message_type, bytes);
+        require_closed(channel, refused);
+        REQUIRE(refused.error == "invalid upstream channel error");
     }
 }
 
@@ -515,7 +530,7 @@ TEST_CASE("sv2 jd declaration negotiates requested payout outputs and a refusal 
     auto const payload = to_data_chunk(request_extensions_success{1,
         {requested_payout_outputs_extension}});
     require_closed(channel_bit, process(channel_bit,
-        static_cast<uint16_t>(extensions_negotiation_type | message_header::channel_msg_flag),
+        uint16_t(extensions_negotiation_type | message_header::channel_msg_flag),
         request_extensions_success::message_type, payload));
 
     auto unexpected = awaiting_extensions();
@@ -574,4 +589,49 @@ TEST_CASE("sv2 jd SetGroupChannel regroups this extended channel and ignores the
     auto flagged = ready();
     require_closed(flagged, process(flagged, message_header::channel_msg_flag,
         set_group_channel::message_type, to_data_chunk(set_group_channel{42, {7}})));
+}
+
+TEST_CASE("sv2 jd verify node connection is coinbase-only and needs Requested Payout Outputs", "[sv2 jd]") {
+    // A full-template client still declares nothing to the verify node.
+    for (bool const full_template : {false, true}) {
+        CAPTURE(full_template);
+        jd_session session(jd_peer::verify, "verify.example", 8444, "worker", full_template);
+        auto const setup = single<setup_connection>(session.start());
+        REQUIRE(setup.protocol == setup_connection::protocol_job_declaration);
+        REQUIRE(setup.flags == 0u);
+        REQUIRE(setup.endpoint_host == "verify.example");
+        REQUIRE(setup.endpoint_port == 8444);
+        REQUIRE(setup.vendor == knuth_vendor());
+        finish_extensions(session, true);
+        REQUIRE(session.payout_outputs());
+        // A Job Declaration frame on the verify connection is not one it serves.
+        require_closed(session, process(session, allocate_mining_job_token_success{1, {1}, {}}));
+    }
+
+    // Without the grant there is nothing to verify with: the connection closes.
+    auto omitted = waiting(jd_peer::verify);
+    (void)process(omitted, setup_connection_success{2, 0});
+    auto const not_listed = process(omitted, request_extensions_success{1, {0x00aa}});
+    require_closed(omitted, not_listed);
+    REQUIRE(not_listed.error == "verify node did not grant Requested Payout Outputs");
+    auto refused = waiting(jd_peer::verify);
+    (void)process(refused, setup_connection_success{2, 0});
+    auto const declined = process(refused, request_extensions_error{1,
+        {requested_payout_outputs_extension}, {}});
+    require_closed(refused, declined);
+    REQUIRE(declined.error == "verify node did not grant Requested Payout Outputs");
+    auto required = waiting(jd_peer::verify);
+    (void)process(required, setup_connection_success{2, 0});
+    auto const demanded = process(required, request_extensions_error{1, {}, {0x0002}});
+    require_closed(required, demanded);
+    REQUIRE(demanded.error == "upstream requires an unsupported extension");
+
+    // No coinbase-only refusal hint: the verify node is not the JDS.
+    auto setup_refused = waiting(jd_peer::verify, false);
+    auto const answer = process(setup_refused, setup_connection_error{1, "unsupported-feature-flags"});
+    require_closed(setup_refused, answer);
+    REQUIRE(answer.error == "upstream refused setup (unsupported-feature-flags)");
+    // Setup flags are refused as on the JDS.
+    auto flagged = waiting(jd_peer::verify);
+    require_closed(flagged, process(flagged, setup_connection_success{2, 1}));
 }

@@ -108,16 +108,16 @@ std::string cash_address(uint8_t version, data_chunk const& hash,
     bytes.insert(bytes.end(), hash.begin(), hash.end());
     data_chunk payload;
     uint32_t accumulator = 0;
-    unsigned bits = 0;
+    uint32_t bits = 0;
     for (auto byte : bytes) {
         accumulator = (accumulator << 8) | byte;
         bits += 8;
         while (bits >= 5) {
             bits -= 5;
-            payload.push_back(static_cast<uint8_t>((accumulator >> bits) & 31));
+            payload.push_back(uint8_t((accumulator >> bits) & 31));
         }
     }
-    if (bits != 0) payload.push_back(static_cast<uint8_t>((accumulator << (5 - bits)) & 31));
+    if (bits != 0) payload.push_back(uint8_t((accumulator << (5 - bits)) & 31));
     return domain::wallet::cashaddr::encode(prefix, payload);
 }
 #endif
@@ -153,7 +153,7 @@ TEST_CASE("Mining payout is a supported cashaddr for the selected network", "[sv
     }
     auto uppercase = cash_address(0, hash20);
     std::transform(uppercase.begin(), uppercase.end(), uppercase.begin(),
-        [](unsigned char value) { return static_cast<char>(std::toupper(value)); });
+        [](unsigned char value) { return char(std::toupper(value)); });
     REQUIRE(payout_from_address(uppercase, domain::config::network::regtest, error));
     REQUIRE(payout_from_address(cash_address(0, hash20, "bitcoincash"),
         domain::config::network::mainnet, error));
@@ -246,7 +246,7 @@ TEST_CASE("Mining targets track nominal hashes at all finite scales", "[sv2 mini
         value.nominal_hash_rate = rate;
         auto const opened = engine.open(value);
         REQUIRE(opened.status == open_status::opened);
-        uint256_t const hashes = static_cast<uint64_t>(rate) * uint256_t{share_interval_seconds};
+        uint256_t const hashes = uint64_t(rate) * uint256_t{share_interval_seconds};
         REQUIRE(to_uint256(opened.target) == std::numeric_limits<uint256_t>::max() / hashes);
     }
     ++value.request_id;
@@ -396,9 +396,9 @@ TEST_CASE("Mining coinbase preserves the supplied payout split and merkle path",
         auto const raw = to_data_chunk(tx, true);
         REQUIRE(raw[4] == 1);
         REQUIRE(std::equal(channel.extranonce_prefix.begin(), channel.extranonce_prefix.end(),
-            raw.begin() + static_cast<std::ptrdiff_t>(prefix.size())));
+            raw.begin() + ptrdiff_t(prefix.size())));
         REQUIRE(std::equal(extra.begin(), extra.end(), raw.begin()
-            + static_cast<std::ptrdiff_t>(prefix.size() + channel.extranonce_prefix.size())));
+            + ptrdiff_t(prefix.size() + channel.extranonce_prefix.size())));
     }
 }
 
@@ -750,7 +750,7 @@ TEST_CASE("Mining duplicate history is bounded without accepting replays", "[sv2
             job->merkle_root, job->ntime_start, tmpl.bits, nonce);
         return to_uint256(domain::chain::hash(header)) <= network->big();
     };
-    auto plain = static_cast<uint32_t>(max_remembered_shares);
+    auto plain = uint32_t(max_remembered_shares);
     while (plain < max_remembered_shares + 256 && is_block(plain)) ++plain;
     REQUIRE_FALSE(is_block(plain));
     require_share_error(engine, share(*job, plain), error_share_limit);

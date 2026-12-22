@@ -35,7 +35,7 @@ template <typename Message>
 data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{framed_extension_type<Message>(),
-        Message::message_type, static_cast<uint32_t>(payload.size())});
+        Message::message_type, uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -53,13 +53,9 @@ bool nonzero(hash_digest const& target) {
 }
 
 std::string printable_error_code(std::string const& code) {
-    // Upstream text reaches the log. Keep it on one bounded ASCII line.
-    auto text = code.substr(0, 64);
-    for (auto& character : text) {
-        auto const byte = static_cast<unsigned char>(character);
-        if (byte < 0x20 || byte > 0x7e) character = '?';
-    }
-    return text;
+    // Upstream text reaches the log. The reader takes printable ASCII only
+    // (STR0_255), so it is one line already; keep it short.
+    return code.substr(0, 64);
 }
 
 } // namespace
@@ -90,9 +86,10 @@ data_chunk jd_session::start() {
     setup.max_version = 2;
     // The downstream engine permits version rolling, so a fixed-version pool
     // cannot account for the same work without changing its search space.
+    // The verify node declares nothing, so its connection is Coinbase-Only.
     setup.flags = peer_ == jd_peer::mining
         ? mining_flag_requires_work_selection | mining_flag_requires_version_rolling
-        : full_template_ ? jd_flag_declare_tx_data : 0;
+        : peer_ == jd_peer::declaration && full_template_ ? jd_flag_declare_tx_data : 0;
     setup.endpoint_host = host_;
     setup.endpoint_port = port_;
     // sv2-spec 3.6.1: vendor names the developer and its version, and
@@ -174,7 +171,7 @@ jd_session::result jd_session::process_setup(message_header const& header, byte_
         state_ = state::ready;
         return {{}, false, true, {}};
     }
-    if (peer_ == jd_peer::declaration) {
+    if (peer_ != jd_peer::mining) {
         // The response has to arrive before any Job Declaration message.
         // Silence is not a refusal: the caller closes this socket and opens
         // one that does not negotiate.
@@ -215,6 +212,10 @@ jd_session::result jd_session::process_extensions(message_header const& header, 
         payout_outputs_ = std::find(success->supported_extensions.begin(),
             success->supported_extensions.end(), requested_payout_outputs_extension)
             != success->supported_extensions.end();
+        // VerifyPayoutOutputs is the only reason for this connection.
+        if (peer_ == jd_peer::verify && ! payout_outputs_) {
+            return fail("verify node did not grant Requested Payout Outputs");
+        }
         state_ = state::ready;
         return {{}, false, true, {}};
     }
@@ -225,6 +226,7 @@ jd_session::result jd_session::process_extensions(message_header const& header, 
         }
         // An extension this node does not implement, and the pool requires it.
         if ( ! error->required_extensions.empty()) return fail("upstream requires an unsupported extension");
+        if (peer_ == jd_peer::verify) return fail("verify node did not grant Requested Payout Outputs");
         payout_outputs_ = false;
         state_ = state::ready;
         return {{}, false, true, {}};

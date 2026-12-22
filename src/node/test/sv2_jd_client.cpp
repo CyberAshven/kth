@@ -80,7 +80,7 @@ template <typename Message>
 data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{extension<Message>(), Message::message_type,
-        static_cast<uint32_t>(payload.size())});
+        uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -230,7 +230,7 @@ struct fake_upstream {
         REQUIRE(driver.wait_until([&] { return accepted->done; }));
         REQUIRE_FALSE(accepted->error);
         auto const first = driver.read(socket, noise_initiator::flight_size);
-        auto const now = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(
+        auto const now = uint32_t(std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());
         auto const static_key = keypair(3);
         auto const certificate = noise_certificate::sign(authority.secret(), static_key.public_key(),
@@ -283,7 +283,7 @@ std::string payout_address() {
     bytes[0] = 0;
     data_chunk groups;
     uint32_t accumulator = 0;
-    unsigned bits = 0;
+    uint32_t bits = 0;
     for (auto const byte : bytes) {
         accumulator = (accumulator << 8) | byte;
         bits += 8;
@@ -583,7 +583,7 @@ downstream_work read_activated(io_driver& driver, ::asio::ip::tcp::socket& socke
             REQUIRE(prev.job_id == job->job_id);
             return {std::move(prefix), opened.extranonce_size, std::move(*job), prev};
         }
-        FAIL("unexpected downstream frame " << static_cast<unsigned>(header->msg_type));
+        FAIL("unexpected downstream frame " << uint32_t(header->msg_type));
     }
     FAIL("downstream job was not activated");
     return {};
@@ -746,7 +746,7 @@ struct submission_pipeline {
 noise_transport handshake_responder(io_driver& driver, ::asio::ip::tcp::socket& socket,
     noise_keypair const& authority) {
     auto const first = driver.read(socket, noise_initiator::flight_size);
-    auto const now = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(
+    auto const now = uint32_t(std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
     auto const static_key = keypair(3);
     auto const certificate = noise_certificate::sign(authority.secret(), static_key.public_key(),
@@ -996,7 +996,7 @@ data_chunk truncated_share_success() {
     data_chunk payload(4, 0);
     payload[0] = 7;
     auto bytes = to_data_chunk(message_header{message_header::channel_msg_flag,
-        submit_shares_success::message_type, static_cast<uint32_t>(payload.size())});
+        submit_shares_success::message_type, uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -1009,7 +1009,7 @@ data_chunk truncated_share_error() {
     data_chunk payload(4, 0);
     payload[0] = 7;
     auto bytes = to_data_chunk(message_header{message_header::channel_msg_flag,
-        submit_shares_error::message_type, static_cast<uint32_t>(payload.size())});
+        submit_shares_error::message_type, uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -1020,7 +1020,7 @@ data_chunk truncated_update_error() {
     data_chunk payload(4, 0);
     payload[0] = 7;
     auto bytes = to_data_chunk(message_header{message_header::channel_msg_flag,
-        update_channel_error::message_type, static_cast<uint32_t>(payload.size())});
+        update_channel_error::message_type, uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -1067,8 +1067,50 @@ data_chunk answered_prefix(request_payout_outputs const& request) {
     return prefix;
 }
 
+// Sets up the verify node connection: Coinbase-Only Job Declaration, then
+// RequestExtensions for Requested Payout Outputs, granted when `grant`.
+void open_verify(fake_upstream& verify, bool grant = true) {
+    verify.handshake();
+    auto const setup = verify.receive<setup_connection>();
+    REQUIRE(setup.protocol == setup_connection::protocol_job_declaration);
+    REQUIRE(setup.flags == 0u);
+    REQUIRE(setup.endpoint_port == verify.port);
+    verify.send(setup_connection_success{2, 0});
+    auto const request = verify.receive<request_extensions>();
+    REQUIRE(request.requested_extensions == std::vector<uint16_t>{requested_payout_outputs_extension});
+    verify.send(request_extensions_success{request.request_id,
+        grant ? std::vector<uint16_t>{requested_payout_outputs_extension} : std::vector<uint16_t>{}});
+}
+
+// The VerifyPayoutOutputs for `request`, field by field, while the pool and
+// the JDS have heard nothing more of the job.
+void expect_verify_request(client_fixture& fixture, fake_upstream& verify,
+    request_payout_outputs const& request) {
+    auto const asked = verify.receive<verify_payout_outputs>();
+    REQUIRE(asked.request_id == request.request_id);
+    REQUIRE(asked.mining_job_token == request.mining_job_token);
+    REQUIRE(asked.user_identifier == "account.worker");
+    REQUIRE(asked.available_payout_value == request.available_payout_value);
+    REQUIRE(asked.height == request.height);
+    REQUIRE(asked.prev_hash == request.prev_hash);
+    REQUIRE(asked.nbits == request.nbits);
+    REQUIRE(asked.coinbase_script_head == request.coinbase_script_head);
+    REQUIRE(asked.operator_name == request.operator_name);
+    REQUIRE(asked.node_subversion == request.node_subversion);
+    for (auto* socket : {&fixture.jds.socket, &fixture.pool.socket}) {
+        auto quiet = fixture.begin_read(*socket, 1);
+        CHECK_FALSE(fixture.wait_until([&] { return quiet->done; }, 200ms));
+        std::error_code error;
+        socket->cancel(error);
+        REQUIRE_FALSE(error);
+        REQUIRE(fixture.wait_until([&] { return quiet->done; }));
+    }
+}
+
+// With `verify`, the verify node gets the request and answers with the same
+// outputs before anything is declared.
 payout_round complete_payout(client_fixture& fixture, miner_link& miner, bool full,
-    bool exact, size_t height) {
+    bool exact, size_t height, fake_upstream* verify = nullptr) {
     REQUIRE(height > 0);
     auto const allocation = fixture.jds.receive<allocate_mining_job_token>();
     REQUIRE(allocation.user_identifier == "account.worker");
@@ -1090,10 +1132,16 @@ payout_round complete_payout(client_fixture& fixture, miner_link& miner, bool fu
     success.flags = exact ? exact_outputs_flag : 0;
     success.coinbase_tx_version = exact ? 2u : 0u;
     success.coinbase_tx_input_sequence = exact ? 0xfffffffeu : 0u;
-    success.coinbase_tx_locktime = exact ? static_cast<uint32_t>(height - 1) : 0u;
+    success.coinbase_tx_locktime = exact ? uint32_t(height - 1) : 0u;
     success.coinbase_tx_outputs = reserved;
     success.coinbase_prefix = prefix;
     fixture.jds.send(success);
+    if (verify) {
+        expect_verify_request(fixture, *verify, request);
+        verify->send(verify_payout_outputs_success{success.request_id, success.flags,
+            success.coinbase_tx_version, success.coinbase_tx_input_sequence,
+            success.coinbase_tx_locktime, success.coinbase_tx_outputs, success.coinbase_prefix});
+    }
 
     declare_mining_job declaration{};
     if (full) {
@@ -2337,9 +2385,9 @@ TEST_CASE("sv2 JD falls back when the pool rejects a share on the accepted decla
 
     captured_log log;
     fixture.pool.send(submit_shares_error{forwarded.channel_id, forwarded.sequence_number,
-        std::string("valid\nshare")});
+        std::string("valid share")});
     require_solo_again(miner, declared.pooled, payout->script);
-    REQUIRE(log.count("pool refused a valid share on an accepted job (valid?share)") >= 1);
+    REQUIRE(log.count("pool refused a valid share on an accepted job (valid share)") >= 1);
     fixture.eof(fixture.pool.socket);
     fixture.eof(fixture.jds.socket);
     require_no_reconnect(fixture);
@@ -3060,5 +3108,89 @@ TEST_CASE("sv2 JD keeps mining after the pool refuses a hash rate update", "[sv2
     REQUIRE(fixture.wait_until([&] {
         return log.count("invalid upstream channel update error") >= 1;
     }));
+    require_no_reconnect(fixture);
+}
+
+TEST_CASE("sv2 JD client declares payout outputs only after the verify node computes the same", "[sv2 jd]") {
+    bool full = true;
+    SECTION("full-template") {}
+    SECTION("coinbase-only") { full = false; }
+    auto chain = started_chain(full ? "sv2_jd_verify_full" : "sv2_jd_verify_coin");
+    client_fixture fixture;
+    fake_upstream verify{fixture, 6};
+    auto configuration = settings(fixture.pool, fixture.jds);
+    configuration.jd.mode = full ? "full-template" : "coinbase-only";
+    configuration.jd.verify_address = "127.0.0.1:" + std::to_string(verify.port);
+    configuration.jd.verify_authority_public_key = noise_authority_key(verify.authority.public_key());
+    std::string error;
+    auto const solo = node::mining::payout_from_address(configuration.mining.address,
+        domain::config::network::regtest, error);
+    REQUIRE(solo);
+    provider_run provider(fixture, configuration, chain);
+    handshake_upstreams(fixture, full, nullptr, true);
+    open_verify(verify);
+    miner_link miner(fixture, provider.port);
+    REQUIRE(pays(coinbase_from(miner.work), solo->script, 1));
+    auto const tip = chain->chain().chain_view();
+    REQUIRE(tip);
+    auto const round = complete_payout(fixture, miner, full, true,
+        tip->connected_tip_height + 1, &verify);
+    fixture.pool.send(set_custom_mining_job_success{round.custom.channel_id,
+        round.custom.request_id, 77});
+    auto quiet = fixture.begin_read(fixture.pool.socket, 1);
+    CHECK_FALSE(fixture.wait_until([&] { return quiet->done; }, 300ms));
+}
+
+TEST_CASE("sv2 JD verify node disagreement or refusal closes every upstream", "[sv2 jd]") {
+    bool grant = true;
+    SECTION("other outputs") {}
+    SECTION("no Requested Payout Outputs") { grant = false; }
+    auto chain = started_chain(grant ? "sv2_jd_verify_differ" : "sv2_jd_verify_grant");
+    client_fixture fixture;
+    fake_upstream verify{fixture, 6};
+    auto configuration = settings(fixture.pool, fixture.jds);
+    configuration.jd.verify_address = "127.0.0.1:" + std::to_string(verify.port);
+    configuration.jd.verify_authority_public_key = noise_authority_key(verify.authority.public_key());
+    std::string error;
+    auto const solo = node::mining::payout_from_address(configuration.mining.address,
+        domain::config::network::regtest, error);
+    REQUIRE(solo);
+    provider_run provider(fixture, configuration, chain);
+    handshake_upstreams(fixture, true, nullptr, true);
+    open_verify(verify, grant);
+    miner_link miner(fixture, provider.port);
+    REQUIRE(pays(coinbase_from(miner.work), solo->script, 1));
+    if (grant) {
+        auto const allocation = fixture.jds.receive<allocate_mining_job_token>();
+        auto const reserved = output_bytes(paid_split(false));
+        fixture.jds.send(allocate_mining_job_token_success{allocation.request_id,
+            {1, 2, 3}, reserved});
+        auto const request = fixture.jds.receive<request_payout_outputs>();
+        request_payout_outputs_success success;
+        success.request_id = request.request_id;
+        success.coinbase_tx_outputs = reserved;
+        success.coinbase_prefix = answered_prefix(request);
+        fixture.jds.send(success);
+        expect_verify_request(fixture, verify, request);
+        // One satoshi moved from one payee to the other.
+        auto other = paid_split(false);
+        other.front().set_value(other.front().value() + 1);
+        other.back().set_value(other.back().value() - 1);
+        verify.send(verify_payout_outputs_success{success.request_id, success.flags,
+            0, 0, 0, output_bytes(other), success.coinbase_prefix});
+    }
+    // Without the grant no declaration starts: the client never became ready.
+    auto pool_closed = fixture.begin_read(fixture.pool.socket, 1);
+    auto jds_closed = fixture.begin_read(fixture.jds.socket, 1);
+    auto verify_closed = fixture.begin_read(verify.socket, 1);
+    auto pending = fixture.begin_read(miner.socket, 1);
+    REQUIRE(fixture.wait_until([&] {
+        return pool_closed->done && jds_closed->done && verify_closed->done;
+    }));
+    REQUIRE(pool_closed->error == ::asio::error::eof);
+    REQUIRE(jds_closed->error == ::asio::error::eof);
+    REQUIRE(verify_closed->error == ::asio::error::eof);
+    CHECK_FALSE(pending->done);
+    solo_job(fixture, provider.port, solo->script);
     require_no_reconnect(fixture);
 }
