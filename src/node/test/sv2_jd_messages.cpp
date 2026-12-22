@@ -20,7 +20,7 @@ namespace {
 
 hash_digest marked_hash(uint8_t first) {
     hash_digest hash{};
-    for (size_t i = 0; i < hash.size(); ++i) hash[i] = static_cast<uint8_t>(first + i);
+    for (size_t i = 0; i < hash.size(); ++i) hash[i] = uint8_t(first + i);
     return hash;
 }
 

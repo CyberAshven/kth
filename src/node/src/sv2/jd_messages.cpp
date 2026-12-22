@@ -21,7 +21,7 @@ expect<Message> complete(byte_reader& source, Message message) {
 
 expect<void> write_hash_seq_u16(byte_writer& sink, std::vector<hash_digest> const& items) {
     if (items.size() > b0_64k_max) return std::unexpected(error::operation_failed);
-    if (auto r = sink.write_little_endian<uint16_t>(static_cast<uint16_t>(items.size())); ! r) return r;
+    if (auto r = sink.write_little_endian<uint16_t>(uint16_t(items.size())); ! r) return r;
     for (auto const& hash : items) {
         if (auto r = sink.write_bytes(byte_span{hash}); ! r) return r;
     }
@@ -178,7 +178,7 @@ expect<declare_mining_job_error> declare_mining_job_error::from_data(byte_reader
 expect<void> provide_missing_transactions::to_data(byte_writer& sink) const {
     if (unknown_tx_position_list.size() > b0_64k_max) return std::unexpected(error::operation_failed);
     if (auto r = sink.write_little_endian<uint32_t>(request_id); ! r) return r;
-    if (auto r = sink.write_little_endian<uint16_t>(static_cast<uint16_t>(unknown_tx_position_list.size())); ! r) return r;
+    if (auto r = sink.write_little_endian<uint16_t>(uint16_t(unknown_tx_position_list.size())); ! r) return r;
     for (auto const position : unknown_tx_position_list) {
         if (auto r = sink.write_little_endian<uint16_t>(position); ! r) return r;
     }

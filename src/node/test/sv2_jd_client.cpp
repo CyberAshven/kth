@@ -80,7 +80,7 @@ template <typename Message>
 data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{extension<Message>(), Message::message_type,
-        static_cast<uint32_t>(payload.size())});
+        uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -230,7 +230,7 @@ struct fake_upstream {
         REQUIRE(driver.wait_until([&] { return accepted->done; }));
         REQUIRE_FALSE(accepted->error);
         auto const first = driver.read(socket, noise_initiator::flight_size);
-        auto const now = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(
+        auto const now = uint32_t(std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());
         auto const static_key = keypair(3);
         auto const certificate = noise_certificate::sign(authority.secret(), static_key.public_key(),
@@ -283,7 +283,7 @@ std::string payout_address() {
     bytes[0] = 0;
     data_chunk groups;
     uint32_t accumulator = 0;
-    unsigned bits = 0;
+    uint32_t bits = 0;
     for (auto const byte : bytes) {
         accumulator = (accumulator << 8) | byte;
         bits += 8;
@@ -583,7 +583,7 @@ downstream_work read_activated(io_driver& driver, ::asio::ip::tcp::socket& socke
             REQUIRE(prev.job_id == job->job_id);
             return {std::move(prefix), opened.extranonce_size, std::move(*job), prev};
         }
-        FAIL("unexpected downstream frame " << static_cast<unsigned>(header->msg_type));
+        FAIL("unexpected downstream frame " << uint32_t(header->msg_type));
     }
     FAIL("downstream job was not activated");
     return {};
@@ -996,7 +996,7 @@ data_chunk truncated_share_success() {
     data_chunk payload(4, 0);
     payload[0] = 7;
     auto bytes = to_data_chunk(message_header{message_header::channel_msg_flag,
-        submit_shares_success::message_type, static_cast<uint32_t>(payload.size())});
+        submit_shares_success::message_type, uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -1009,7 +1009,7 @@ data_chunk truncated_share_error() {
     data_chunk payload(4, 0);
     payload[0] = 7;
     auto bytes = to_data_chunk(message_header{message_header::channel_msg_flag,
-        submit_shares_error::message_type, static_cast<uint32_t>(payload.size())});
+        submit_shares_error::message_type, uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -1020,7 +1020,7 @@ data_chunk truncated_update_error() {
     data_chunk payload(4, 0);
     payload[0] = 7;
     auto bytes = to_data_chunk(message_header{message_header::channel_msg_flag,
-        update_channel_error::message_type, static_cast<uint32_t>(payload.size())});
+        update_channel_error::message_type, uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }

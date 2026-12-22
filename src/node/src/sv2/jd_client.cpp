@@ -57,7 +57,7 @@ template <typename Message>
 data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{framed_extension_type<Message>(),
-        Message::message_type, static_cast<uint32_t>(payload.size())});
+        Message::message_type, uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -623,7 +623,7 @@ void jd_client::observe_hash_rate(uint64_t connection, double rate) {
         for (auto const& entry : hash_rates_) total += entry.second;
         // The wire field is F32. A pool refuses infinity as an invalid rate, so
         // a sum past its range is sent as the largest finite value.
-        mining_session_.note_hash_rate(static_cast<float>(
+        mining_session_.note_hash_rate(float(
             std::min(total, double{std::numeric_limits<float>::max()})));
         wake_hash_rate();
     });
