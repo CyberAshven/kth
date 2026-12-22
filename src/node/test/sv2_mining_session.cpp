@@ -65,7 +65,7 @@ blockchain::mining_template work() {
 
 mining_session::result process(mining_session& session, uint16_t extension_type,
     uint8_t type, data_chunk const& bytes) {
-    return session.process({extension_type, type, static_cast<uint32_t>(bytes.size())}, bytes);
+    return session.process({extension_type, type, uint32_t(bytes.size())}, bytes);
 }
 
 template <typename Message>
@@ -339,7 +339,7 @@ TEST_CASE("sv2 mining keeps setup framing and message directions strict", "[sv2 
             auto bad = bytes;
             if (malformed == 0) bad.pop_back();
             if (malformed == 1) bad.push_back(0);
-            auto const ext = static_cast<uint16_t>(malformed == 2
+            auto const ext = uint16_t(malformed == 2
                 ? extension<std::remove_cvref_t<decltype(message)>>() ^ message_header::channel_msg_flag
                 : extension<std::remove_cvref_t<decltype(message)>>());
             require_closed(process(session, ext, message.message_type, bad));

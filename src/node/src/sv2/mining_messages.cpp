@@ -54,7 +54,7 @@ expect<std::optional<uint32_t>> read_option_u32(byte_reader& source) {
 
 expect<void> write_b0_32(byte_writer& sink, byte_span value) {
     if (value.size() > b0_32_max) return std::unexpected(error::operation_failed);
-    if (auto r = sink.write_byte(static_cast<uint8_t>(value.size())); ! r) return r;
+    if (auto r = sink.write_byte(uint8_t(value.size())); ! r) return r;
     return sink.write_bytes(value);
 }
 
