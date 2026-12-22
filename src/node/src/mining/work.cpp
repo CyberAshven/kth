@@ -70,7 +70,7 @@ std::string_view fitted_coinbase_tag(std::string_view text) {
     // A UTF-8 continuation byte (10xxxxxx) at the cut would split the
     // character before it; that character goes too.
     size_t end = max_coinbase_tag_size;
-    while (end > 0 && (static_cast<uint8_t>(tag[end]) & 0xc0u) == 0x80u) --end;
+    while (end > 0 && (uint8_t(tag[end]) & 0xc0u) == 0x80u) --end;
     return trim_spaces(tag.substr(0, end));
 }
 

@@ -294,7 +294,7 @@ TEST_CASE("Mining coinbase carries the configured tag right after the height", "
     auto const raw = to_data_chunk(tx, true);
     auto const& prefix = jobs.front().coinbase_tx_prefix;
     REQUIRE(std::equal(channel.extranonce_prefix.begin(), channel.extranonce_prefix.end(),
-        raw.begin() + static_cast<std::ptrdiff_t>(prefix.size())));
+        raw.begin() + ptrdiff_t(prefix.size())));
 
     // A payout request (Requested Payout Outputs) carries no tag of its own:
     // the pool writes it, with sv2.coinbase_tag as the operator name
