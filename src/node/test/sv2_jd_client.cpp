@@ -1322,7 +1322,7 @@ TEST_CASE("sv2 JD Reconnect cannot reach another authority, skip the retry hold 
         if (which == trigger::malformed) {
             data_chunk const payload{0x05, 'p', 'o'};
             auto bytes = to_data_chunk(message_header{0, reconnect::message_type,
-                static_cast<uint32_t>(payload.size())});
+                uint32_t(payload.size())});
             bytes.insert(bytes.end(), payload.begin(), payload.end());
             fixture.pool.send_plain(bytes);
         } else if (which == trigger::invalid) {
@@ -2212,7 +2212,7 @@ TEST_CASE("sv2 JD flags valid share refusals and demotes invalid acknowledgement
         auto const type = which == response::trailing_success
             ? submit_shares_success::message_type : submit_shares_error::message_type;
         auto bytes = to_data_chunk(message_header{message_header::channel_msg_flag,
-            type, static_cast<uint32_t>(payload.size())});
+            type, uint32_t(payload.size())});
         bytes.insert(bytes.end(), payload.begin(), payload.end());
         fixture.pool.send_frame(bytes);
     } else if (which == response::refusal_channel || which == response::refusal_sequence

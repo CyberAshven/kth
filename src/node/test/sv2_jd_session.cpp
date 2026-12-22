@@ -252,7 +252,7 @@ TEST_CASE("sv2 jd malformed setup replies remain transient failures", "[sv2 jd]"
                 CAPTURE(peer == jd_peer::mining, reply.first, size);
                 auto session = waiting(peer);
                 data_chunk const bytes(reply.second.begin(), reply.second.begin()
-                    + static_cast<std::ptrdiff_t>(size));
+                    + ptrdiff_t(size));
                 auto const result = process(session, 0, reply.first, bytes);
                 require_closed(session, result);
                 REQUIRE_FALSE(result.incompatible);

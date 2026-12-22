@@ -320,7 +320,7 @@ TEST_CASE("sv2 JD failover parser preserves typed priority config copying and CL
         "--sv2.jd.max_latency_milliseconds", "250", "--sv2.jd.max_stale_percent", "25",
         "--sv2.jd.max_reject_percent", "15", "--sv2.jd.health_window", "40"};
     std::ostringstream error;
-    REQUIRE(parser.parse(static_cast<int>(sizeof(argv) / sizeof(argv[0])), argv, error));
+    REQUIRE(parser.parse(int(sizeof(argv) / sizeof(argv[0])), argv, error));
     auto const& selected = parser.configured.sv2.jd;
     REQUIRE(selected.upstreams.size() == 2);
     CHECK(selected.upstreams[0] == first);
