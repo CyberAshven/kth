@@ -35,7 +35,7 @@ template <typename Message>
 data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{framed_extension_type<Message>(),
-        Message::message_type, static_cast<uint32_t>(payload.size())});
+        Message::message_type, uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }

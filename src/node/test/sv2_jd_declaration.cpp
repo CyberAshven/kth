@@ -52,7 +52,7 @@ Message decode(data_chunk const& frame) {
 
 jd_declaration::result process(jd_declaration& state, jd_peer peer,
     uint16_t extension_type, uint8_t type, data_chunk const& payload) {
-    return state.process(peer, {extension_type, type, static_cast<uint32_t>(payload.size())}, payload);
+    return state.process(peer, {extension_type, type, uint32_t(payload.size())}, payload);
 }
 
 template <typename Message>
@@ -259,7 +259,7 @@ void refuse_incomplete(Message const& message, jd_peer peer, Factory factory) {
     for (size_t size = 0; size < bytes.size(); ++size) {
         CAPTURE(Message::message_type, size);
         auto state = factory();
-        data_chunk const partial(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size));
+        data_chunk const partial(bytes.begin(), bytes.begin() + ptrdiff_t(size));
         require_failure(state, process(state, peer, extension<Message>(), Message::message_type, partial));
     }
     auto state = factory();
@@ -382,7 +382,7 @@ TEST_CASE("sv2 JD modes install the same local template and whole-revenue pool c
         REQUIRE(custom.coinbase_prefix == state.work()->coinbase_prefix);
         REQUIRE(custom.coinbase_tx_outputs == state.work()->coinbase_tx_outputs);
         REQUIRE(custom.merkle_path == state.work()->merkle_path);
-        auto const height = infrastructure::machine::number::from_int(static_cast<int64_t>(tmpl.height));
+        auto const height = infrastructure::machine::number::from_int(int64_t(tmpl.height));
         REQUIRE(height);
         auto const bip34 = domain::machine::operation(height->data()).to_data();
         REQUIRE(custom.coinbase_prefix.size() >= bip34.size());
@@ -425,7 +425,7 @@ TEST_CASE("sv2 JD modes install the same local template and whole-revenue pool c
 }
 
 TEST_CASE("sv2 JD refuses unusable token outputs before any declaration or custom job", "[sv2 jd]") {
-    for (unsigned variant = 0; variant < 11; ++variant) {
+    for (uint32_t variant = 0; variant < 11; ++variant) {
         CAPTURE(variant);
         auto state = allocating();
         auto response = allocation();
@@ -495,7 +495,7 @@ TEST_CASE("sv2 JD bounds local input and refuses replacing an outstanding declar
         jd_declaration state(identity, true);
         require_failure(state, state.start(mining_template(), channel()));
     }
-    for (unsigned variant = 0; variant < 4; ++variant) {
+    for (uint32_t variant = 0; variant < 4; ++variant) {
         CAPTURE(variant);
         auto upstream = channel();
         if (variant == 0) upstream.group_channel_id = upstream.channel_id;
@@ -505,7 +505,7 @@ TEST_CASE("sv2 JD bounds local input and refuses replacing an outstanding declar
         jd_declaration state("worker", true);
         require_failure(state, state.start(mining_template(), upstream));
     }
-    for (unsigned variant = 0; variant < 3; ++variant) {
+    for (uint32_t variant = 0; variant < 3; ++variant) {
         CAPTURE(variant);
         auto tmpl = mining_template();
         if (variant == 0) tmpl.selection.txs.front().reset();
@@ -584,7 +584,7 @@ TEST_CASE("sv2 JD keeps unknown extensions inert and all core frame directions s
     REQUIRE_FALSE(ignored.progress);
     REQUIRE(state.pending());
     REQUIRE_FALSE(state.work());
-    for (unsigned variant = 0; variant < 5; ++variant) {
+    for (uint32_t variant = 0; variant < 5; ++variant) {
         CAPTURE(variant);
         auto current = allocating();
         auto const bytes = to_data_chunk(allocation());
@@ -592,7 +592,7 @@ TEST_CASE("sv2 JD keeps unknown extensions inert and all core frame directions s
         if (variant == 1) require_failure(current, process(current, jd_peer::declaration,
             message_header::channel_msg_flag, allocate_mining_job_token_success::message_type, bytes));
         if (variant == 2) require_failure(current, current.process(jd_peer::declaration,
-            {0, allocate_mining_job_token_success::message_type, static_cast<uint32_t>(bytes.size() + 1)}, bytes));
+            {0, allocate_mining_job_token_success::message_type, uint32_t(bytes.size() + 1)}, bytes));
         if (variant == 3) require_failure(current, process(current, jd_peer::declaration,
             0x4000, 0x51, data_chunk(jd_message_max_payload + 1, 0)));
         if (variant == 4) require_failure(current, process(current, jd_peer::declaration,
@@ -611,7 +611,7 @@ TEST_CASE("sv2 JD declaration refusals and invalid missing transaction requests 
         declare_mining_job_error{1, "unknown-pool-policy", {1, 2}});
     require_failure(refused, refusal);
     REQUIRE(refusal.error.find("unknown-pool-policy") != std::string::npos);
-    for (unsigned variant = 0; variant < 7; ++variant) {
+    for (uint32_t variant = 0; variant < 7; ++variant) {
         CAPTURE(variant);
         auto state = declaring();
         if (variant == 0) require_failure(state, process(state, jd_peer::declaration,
@@ -642,7 +642,7 @@ TEST_CASE("sv2 JD custom job replies must match the channel request and directio
     auto const refusal = process(refused, jd_peer::mining, set_custom_mining_job_error{7, 1, "policy-refused"});
     require_failure(refused, refusal);
     REQUIRE(refusal.error.find("policy-refused") != std::string::npos);
-    for (unsigned variant = 0; variant < 6; ++variant) {
+    for (uint32_t variant = 0; variant < 6; ++variant) {
         CAPTURE(variant);
         auto state = installing();
         if (variant == 0) require_failure(state, process(state, jd_peer::mining,
@@ -845,7 +845,7 @@ TEST_CASE("sv2 JD exact payout outputs are the declared coinbase, in order", "[s
                 + upstream.extranonce_size);
             REQUIRE(std::equal(prefix.begin(), prefix.end(), script.begin()));
             REQUIRE(std::equal(upstream.extranonce_prefix.begin(), upstream.extranonce_prefix.end(),
-                script.begin() + std::ptrdiff_t(prefix.size())));
+                script.begin() + ptrdiff_t(prefix.size())));
             auto const installed = process(state, jd_peer::declaration,
                 declare_mining_job_success{1, {9, 8}});
             REQUIRE(installed.error.empty());
@@ -948,7 +948,7 @@ TEST_CASE("sv2 JD rejects a payout success that is not the reserved revenue", "[
     REQUIRE(with_token.error.find("invalid payout outputs") != std::string::npos);
 
     auto tall = mining_template();
-    tall.height = static_cast<size_t>(std::numeric_limits<uint32_t>::max()) + 1;
+    tall.height = size_t(std::numeric_limits<uint32_t>::max()) + 1;
     jd_declaration height("account.worker", true);
     height.use_payout_outputs(true);
     REQUIRE(height.start(tall, channel()).error.empty());
@@ -1645,7 +1645,7 @@ TEST_CASE("sv2 JD exact payout outputs refuse a coinbase version outside 1..2", 
 }
 
 TEST_CASE("sv2 JD exact payout outputs refuse a coinbase that is not final", "[sv2 jd]") {
-    auto const height = static_cast<uint32_t>(mining_template().height);
+    auto const height = uint32_t(mining_template().height);
     REQUIRE(height > 0);
 
     auto refused = requesting();
@@ -1754,7 +1754,7 @@ TEST_CASE("sv2 JD payout coinbase prefix that does not start with the sent head 
         {"another generation", answered_prefix(2)},
         {"tag before the head", [&] {
             auto prefix = answered_prefix(1);
-            std::rotate(prefix.begin(), prefix.begin() + std::ptrdiff_t(head.size()), prefix.end());
+            std::rotate(prefix.begin(), prefix.begin() + ptrdiff_t(head.size()), prefix.end());
             return prefix;
         }()},
     };

@@ -97,7 +97,7 @@ constexpr uint16_t framed_extension_type() {
     if constexpr (requires { Message::extension_id; }) value = Message::extension_id;
     if constexpr (requires { Message::channel_message; }) {
         if (Message::channel_message) {
-            value = static_cast<uint16_t>(value | message_header::channel_msg_flag);
+            value = uint16_t(value | message_header::channel_msg_flag);
         }
     }
     return value;
