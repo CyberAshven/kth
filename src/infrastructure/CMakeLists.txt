@@ -817,18 +817,6 @@ if (ENABLE_TEST AND NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
   include(CTest)
   kth_register_tests(kth_infrastructure_test)
 
-  # The tests of an optional feature are an executable of their own, so that
-  # its workflow builds and runs them and nothing else.
-  if(KTH_WITH_SV2)
-    add_executable(kth_infrastructure_sv2_test
-      test/math/chacha20_poly1305.cpp
-      test/math/hkdf.cpp)
-    target_include_directories(kth_infrastructure_sv2_test PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/test>)
-    target_link_libraries(kth_infrastructure_sv2_test PRIVATE ${PROJECT_NAME})
-    target_link_libraries(kth_infrastructure_sv2_test PRIVATE Catch2::Catch2WithMain)
-    kth_register_tests(kth_infrastructure_sv2_test)
-  endif()
-
   if (KTH_WITH_HYBRID_SIGNATURES)
     add_executable(kth_infrastructure_hybrid_signatures_test
         test/math/slhdsa.cpp)
@@ -854,6 +842,18 @@ if (ENABLE_TEST AND NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
       add_executable(kth_infrastructure_bench_slhdsa_gpu test/math/slhdsa_gpu_benchmark.cpp)
       target_link_libraries(kth_infrastructure_bench_slhdsa_gpu PRIVATE ${PROJECT_NAME} secp256k1-turbo::secp256k1-turbo)
     endif()
+  endif()
+
+  # The tests of an optional feature are an executable of their own, so that
+  # its workflow builds and runs them and nothing else.
+  if(KTH_WITH_SV2)
+    add_executable(kth_infrastructure_sv2_test
+      test/math/chacha20_poly1305.cpp
+      test/math/hkdf.cpp)
+    target_include_directories(kth_infrastructure_sv2_test PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/test>)
+    target_link_libraries(kth_infrastructure_sv2_test PRIVATE ${PROJECT_NAME})
+    target_link_libraries(kth_infrastructure_sv2_test PRIVATE Catch2::Catch2WithMain)
+    kth_register_tests(kth_infrastructure_sv2_test)
   endif()
 
   _group_sources(kth_infrastructure_test "${CMAKE_CURRENT_LIST_DIR}/test")

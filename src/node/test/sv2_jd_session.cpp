@@ -35,7 +35,7 @@ constexpr uint16_t extension() {
 
 jd_session::result process(jd_session& session, uint16_t extension_type,
     uint8_t type, data_chunk const& payload) {
-    return session.process({extension_type, type, static_cast<uint32_t>(payload.size())}, payload);
+    return session.process({extension_type, type, uint32_t(payload.size())}, payload);
 }
 
 template <typename Message>
@@ -117,7 +117,7 @@ void refuse_incomplete(Message const& message, Factory factory) {
     for (size_t size = 0; size < bytes.size(); ++size) {
         CAPTURE(Message::message_type, size);
         auto session = factory();
-        data_chunk const short_bytes(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size));
+        data_chunk const short_bytes(bytes.begin(), bytes.begin() + ptrdiff_t(size));
         require_closed(session, process(session, extension<Message>(), Message::message_type, short_bytes));
     }
     auto session = factory();
@@ -235,7 +235,7 @@ TEST_CASE("sv2 jd setup refuses wrong versions flags directions and malformed re
 }
 
 TEST_CASE("sv2 jd extended channel replies must match and leave bounded extranonce space", "[sv2 jd]") {
-    for (unsigned variant = 0; variant < 6; ++variant) {
+    for (uint32_t variant = 0; variant < 6; ++variant) {
         CAPTURE(variant);
         auto success = opened();
         if (variant == 0) success.request_id = 2;
@@ -308,12 +308,12 @@ TEST_CASE("sv2 jd names full-template when a JDS refuses coinbase-only setup", "
 }
 
 TEST_CASE("sv2 jd refusal diagnostics retain bounded printable upstream error codes", "[sv2 jd]") {
-    std::string const controls{'\0', '\t', '\n', '\r', '\x1b', '\x7f'};
     auto const cases = std::vector<std::pair<std::string, std::string>>{
         {"min-extranonce-size-too-large", "min-extranonce-size-too-large"},
         {"unsupported-feature-flags", "unsupported-feature-flags"},
         {" ~", " ~"}, {"", ""},
-        {controls + "\xc3\xa9", "????????"},
+        {std::string(64, 'x'), std::string(64, 'x')},
+        {std::string(65, 'x'), std::string(64, 'x')},
         {std::string(255, 'x'), std::string(64, 'x')}};
     for (auto const& [code, printable] : cases) {
         CAPTURE(code.size());
@@ -322,17 +322,32 @@ TEST_CASE("sv2 jd refusal diagnostics retain bounded printable upstream error co
             auto const refused = process(setup, setup_connection_error{0, code});
             require_closed(setup, refused);
             REQUIRE(refused.error == "upstream refused setup (" + printable + ")");
-            REQUIRE(std::all_of(refused.error.begin(), refused.error.end(), [](unsigned char byte) {
-                return byte >= 0x20 && byte <= 0x7e;
-            }));
         }
         auto channel = opening();
         auto const refused = process(channel, open_mining_channel_error{1, code});
         require_closed(channel, refused);
         REQUIRE(refused.error == "upstream refused extended channel (" + printable + ")");
-        REQUIRE(std::all_of(refused.error.begin(), refused.error.end(), [](unsigned char byte) {
-            return byte >= 0x20 && byte <= 0x7e;
-        }));
+    }
+    // A code that is not printable ASCII is not a STR0_255: the frame is
+    // malformed. The code is the last field, so its last byte is patched.
+    for (uint8_t const byte : {uint8_t{0x00}, uint8_t{0x1f}, uint8_t{0x7f}, uint8_t{0x80}}) {
+        CAPTURE(int(byte));
+        for (auto const peer : {jd_peer::mining, jd_peer::declaration}) {
+            auto setup = waiting(peer);
+            auto bytes = to_data_chunk(setup_connection_error{0, "x"});
+            bytes.back() = byte;
+            auto const refused = process(setup, extension<setup_connection_error>(),
+                setup_connection_error::message_type, bytes);
+            require_closed(setup, refused);
+            REQUIRE(refused.error == "malformed upstream setup error");
+        }
+        auto channel = opening();
+        auto bytes = to_data_chunk(open_mining_channel_error{1, "x"});
+        bytes.back() = byte;
+        auto const refused = process(channel, extension<open_mining_channel_error>(),
+            open_mining_channel_error::message_type, bytes);
+        require_closed(channel, refused);
+        REQUIRE(refused.error == "invalid upstream channel error");
     }
 }
 

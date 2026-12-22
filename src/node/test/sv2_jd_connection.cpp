@@ -49,7 +49,7 @@ using namespace std::chrono_literals;
 namespace {
 
 uint32_t unix_time() {
-    return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(
+    return uint32_t(std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
 }
 
@@ -65,7 +65,7 @@ template <typename Message>
 data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{0, Message::message_type,
-        static_cast<uint32_t>(payload.size())});
+        uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
