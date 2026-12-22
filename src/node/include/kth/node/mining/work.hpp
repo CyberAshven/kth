@@ -245,8 +245,7 @@ struct share_outcome {
     std::optional<pool_proof> pool;
 };
 
-class work_engine {
-public:
+struct work_engine {
     // `connection_salt` keeps extranonce prefixes from colliding across
     // connections that would otherwise reuse channel ids.
     // A shared allocation counter enables JD's fixed downstream reserve. Its
