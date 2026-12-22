@@ -17,7 +17,6 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <thread>
 #include <vector>
 
 #if defined(_WIN32)
@@ -80,11 +79,13 @@ struct completion {
 
 template <typename Predicate>
 bool pump_until(::asio::io_context& ctx, Predicate predicate, std::chrono::milliseconds timeout = 5s) {
+    // The guard keeps run_for waiting for the node, which has its own threads,
+    // also while the context has nothing to run.
+    auto const work = ::asio::make_work_guard(ctx);
     auto const deadline = std::chrono::steady_clock::now() + timeout;
     while ( ! predicate() && std::chrono::steady_clock::now() < deadline) {
         ctx.restart();
         ctx.run_for(2ms);
-        std::this_thread::sleep_for(1ms);
     }
     return predicate();
 }
