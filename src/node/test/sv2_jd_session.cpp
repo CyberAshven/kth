@@ -565,7 +565,7 @@ TEST_CASE("sv2 jd closes on a frame of a BCH extension the upstream did not gran
             merge_mining_disclosure_extension}) {
         for (uint16_t const bit : {uint16_t{0}, message_header::channel_msg_flag}) {
             CAPTURE(id, bit);
-            auto const wire = static_cast<uint16_t>(id | bit);
+            auto const wire = uint16_t(id | bit);
             auto setup = waiting();
             REQUIRE(setup.ungranted(id));
             require_closed(setup, process(setup, wire, 0x00, {1}));
@@ -664,7 +664,7 @@ TEST_CASE("sv2 jd takes pool coinbase suffix chunks within the CHIP bounds", "[s
         require_closed(bare, process(bare, large_templates_extension,
             new_extended_mining_job_coinbase_suffix::message_type, to_data_chunk(chunk(11, 1))));
         auto client_message = ready();
-        require_closed(client_message, process(client_message, static_cast<uint16_t>(
+        require_closed(client_message, process(client_message, uint16_t(
             large_templates_extension | message_header::channel_msg_flag), 0x06, to_data_chunk(chunk(11, 1))));
     }
     SECTION("without the grant a chunk closes") {

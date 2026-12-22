@@ -196,7 +196,7 @@ TEST_CASE("sv2 mining wire layout uses little endian fields and bounded extranon
     auto const opened = to_data_chunk(message);
     REQUIRE(opened.size() == head.size() + hash_size);
     REQUIRE(std::equal(head.begin(), head.end(), opened.begin()));
-    REQUIRE(std::all_of(opened.begin() + std::ptrdiff_t(head.size()), opened.end(),
+    REQUIRE(std::all_of(opened.begin() + ptrdiff_t(head.size()), opened.end(),
         [](uint8_t byte) { return byte == 0; }));
 
     submit_shares_extended share{1, 2, 3, 4, 5, 6, {7, 8}};
@@ -806,7 +806,7 @@ TEST_CASE("sv2 mining answers RequestExtensions and grants BCH large templates o
         auto session = ready();
         require_silent(process(session, extensions_negotiation_type, request_extensions_success::message_type,
             to_data_chunk(request_extensions_success{3, {}})));
-        require_silent(process(session, static_cast<uint16_t>(extensions_negotiation_type
+        require_silent(process(session, uint16_t(extensions_negotiation_type
             | message_header::channel_msg_flag), request_extensions::message_type,
             to_data_chunk(request_extensions{3, {large_templates_extension}})));
     }

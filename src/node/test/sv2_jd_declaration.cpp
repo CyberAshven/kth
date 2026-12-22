@@ -299,7 +299,7 @@ blockchain::mining_template template_with_transactions(size_t count, size_t scri
             paid.front().set_script(domain::chain::script(data_chunk(script_size, 0x51), false));
         }
         value.selection.txs.push_back(std::make_shared<domain::message::transaction>(
-            domain::chain::transaction{1, static_cast<uint32_t>(index), {}, std::move(paid)}));
+            domain::chain::transaction{1, uint32_t(index), {}, std::move(paid)}));
         value.selection.total_size += transaction_bytes(value.selection.txs.back()).size();
     }
     return value;
@@ -1535,7 +1535,7 @@ TEST_CASE("sv2 JD splits a reply above one frame under BCH large templates", "[s
     REQUIRE(standard.start(tmpl, channel()).error.empty());
     REQUIRE(process(standard, jd_peer::declaration, allocation()).error.empty());
     std::vector<uint16_t> core;
-    for (auto const index : everything) core.push_back(static_cast<uint16_t>(index));
+    for (auto const index : everything) core.push_back(uint16_t(index));
     auto const refused = process(standard, jd_peer::declaration, provide_missing_transactions{1, core});
     require_failure(standard, refused);
     REQUIRE(refused.error.find("exceeds the SV2 frame maximum") != std::string::npos);
@@ -1614,7 +1614,7 @@ TEST_CASE("sv2 JD refuses negotiated large template positions that are not the i
     auto const positions = to_data_chunk(provide_missing_transactions_positions{1, {0}});
     auto channel_state = negotiated_declaring();
     auto const channel_frame = process(channel_state, jd_peer::declaration,
-        static_cast<uint16_t>(large_templates_extension | message_header::channel_msg_flag),
+        uint16_t(large_templates_extension | message_header::channel_msg_flag),
         provide_missing_transactions_positions::message_type, positions);
     require_failure(channel_state, channel_frame);
     REQUIRE(channel_frame.error.find("unexpected large template message or direction")

@@ -86,7 +86,7 @@ size_t u16_seq_size(std::vector<uint16_t> const& items) {
 
 expect<void> write_u32_seq_u16(byte_writer& sink, std::vector<uint32_t> const& items) {
     if (items.size() > b0_64k_max) return std::unexpected(error::operation_failed);
-    if (auto r = sink.write_little_endian<uint16_t>(static_cast<uint16_t>(items.size())); ! r) return r;
+    if (auto r = sink.write_little_endian<uint16_t>(uint16_t(items.size())); ! r) return r;
     for (auto const item : items) {
         if (auto r = sink.write_little_endian<uint32_t>(item); ! r) return r;
     }
