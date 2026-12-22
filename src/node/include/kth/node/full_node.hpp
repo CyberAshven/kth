@@ -48,6 +48,9 @@
 #if ! defined(__EMSCRIPTEN__)
 #include <kth/network.hpp>
 #include <kth/node/sync.hpp>
+#include <kth/node/mining/work_changes.hpp>
+#include <kth/node/sync/compact_blocks.hpp>
+#include <kth/node/sync/tip_announcement.hpp>
 #endif
 #include <kth/domain/multi_crypto_support.hpp>
 #include <kth/node/configuration.hpp>
@@ -64,16 +67,17 @@
 #if defined(KTH_WITH_GRPC) && ! defined(__EMSCRIPTEN__)
 #include <kth/node/grpc_rpc/server.hpp>
 #endif
+#if defined(KTH_WITH_SV2) && ! defined(__EMSCRIPTEN__)
+#include <kth/node/sv2/template_provider.hpp>
+#endif
 
 #include <asio/awaitable.hpp>
 
 namespace kth::node {
 
-namespace detail { class compact_filter_service; }
-namespace wallet {
-class service;
-class electrum_server;
-} // namespace wallet
+#if defined(KTH_WITH_NEUTRINO)
+namespace detail { struct compact_filter_blocks; }
+#endif
 
 /// Startup mode selection
 enum class start_modules {
@@ -220,11 +224,10 @@ private:
     ::asio::awaitable<void> run_blockchain_subscriber();
     ::asio::awaitable<void> run_rpc();
 #if ! defined(__EMSCRIPTEN__)
+    ::asio::awaitable<void> run_sv2();
     ::asio::awaitable<void> run_sync();
+    ::asio::awaitable<void> run_compact_blocks();
     ::asio::awaitable<void> run_compact_filters();
-    ::asio::awaitable<void> run_wallet();
-    void start_wallet();
-    void stop_wallet();
 #endif
 
     // Configuration references (stored in configuration object)
@@ -240,24 +243,36 @@ private:
 #endif
     std::shared_ptr<blockchain::block_submission_channel> const block_submissions_;
     blockchain::block_chain chain_;
-    node::rpc_settings rpc_settings_;  // Own copy; outlives the RPC server.
 #if ! defined(__EMSCRIPTEN__)
-    // Set when node.compact_filters is on. Its handlers and its task hold a
-    // reference, and both end before the node does.
+    // The cmpctblock of the latest tip, shared by the peers' services that
+    // announce it to peers asking for high-bandwidth compact blocks.
+    sync::compact_tip_source compact_tips_;
+    // Rebuilds the cmpctblocks peers send. Made before the network starts,
+    // so the first peer's is taken too; its run() ends within run().
+    std::unique_ptr<sync::compact_block_receiver> compact_blocks_;
+#endif
+    node::rpc_settings rpc_settings_;  // Own copy; outlives the RPC server.
+    node::sv2_settings sv2_settings_;
+#if defined(KTH_WITH_NEUTRINO) && ! defined(__EMSCRIPTEN__)
+    // Set when node.compact_filters is on. The peers' services and the index
+    // read it, and both end before the node does.
     kth::path compact_filter_file_;
-    kth::path script_filter_file_;
-    kth::path input_prefix_filter_file_;
-    std::unique_ptr<detail::compact_filter_service> compact_filters_;
-    // Wallet support answered from this node's own chain, behind its local
-    // Electrum listener, when node.wallet_electrum names one. Declared after
-    // chain_: destroyed first.
-    std::unique_ptr<wallet::service> wallet_;
-    std::unique_ptr<wallet::electrum_server> wallet_electrum_;
+    // node.compact_filters on a pruning node: start() refuses it.
+    bool compact_filters_refused_{false};
+    std::unique_ptr<detail::compact_filter_blocks> compact_filter_blocks_;
+#endif
+#if ! defined(__EMSCRIPTEN__)
+    // The one consumer of the chain's tip and mempool doorbells. Each part
+    // that serves mining work subscribes when it is made, before run().
+    mining::work_changes work_changes_;
 #endif
 #if defined(KTH_WITH_RPC) && ! defined(__EMSCRIPTEN__)
     // When this node was built, which uptime counts from: the node starts
     // here, before the database is opened and the network comes up.
     std::chrono::steady_clock::time_point const started_ = std::chrono::steady_clock::now();
+    // JSON-RPC is already serialized. Give its strand one thread so hot
+    // sessions do not migrate between peer workers on every reply.
+    std::unique_ptr<threadpool> rpc_pool_;
     std::unique_ptr<rpc::server> rpc_server_;
 #endif
 #if defined(KTH_WITH_GRPC) && ! defined(__EMSCRIPTEN__)
@@ -269,6 +284,9 @@ private:
     // Declared in this order so the server is destroyed before its reader.
     std::unique_ptr<capnp_rpc::chain_reader> capnp_reader_;
     std::unique_ptr<capnp_rpc::server> capnp_server_;
+#endif
+#if defined(KTH_WITH_SV2) && ! defined(__EMSCRIPTEN__)
+    std::unique_ptr<sv2::template_provider> template_provider_;
 #endif
 };
 

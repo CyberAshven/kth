@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <kth/node/rpc/chain_progress.hpp>
 #include <string>
 #include <string_view>
@@ -55,18 +54,34 @@ struct blockchain_info {
     uint64_t size_on_disk;          // block and undo files
     bool initial_block_download;         // the node is not yet synchronized
     std::optional<chain_progress> progress = std::nullopt;
+    bool pruned = false;                 // old block files are removed
+    std::optional<size_t> prune_height = std::nullopt; // lowest_stored_height, when pruned
 };
 
 // Serialize the getblockchaininfo result object. verificationprogress is the
-// connected tip's share of the header chain, by height.
+// connected tip's share of the header chain, by height. `pruneheight` is there
+// only for a pruning node.
 std::string render_blockchain_info(blockchain_info const& info);
+
+// The lowest height from which `index` holds the data of every block up to
+// `tip`, walking down while the parent's data is there: a pruning node's
+// pruneheight. The tip's own height when its parent has none.
+size_t lowest_stored_height(blockchain::header_index const& index,
+                            blockchain::header_index::index_t tip);
 
 // A JSON array of display-order hashes (getrawmempool, getmempoolancestors,
 // getmempooldescendants).
 std::string render_hash_list(hash_list const& hashes);
 
-// getmempoolinfo / getmempoolentry result objects.
-std::string render_mempool_info(blockchain::mempool_totals const& totals);
+// The relay floor: `byte_fee_satoshis` per byte as satoshis per 1000 bytes,
+// rounded to whole satoshis.
+uint64_t relay_floor_per_kb(float byte_fee_satoshis);
+
+// getmempoolinfo / getmempoolentry result objects. getmempoolinfo's
+// mempoolminfee is the mempool's `minimum_fee_per_kb`, never below
+// `relay_floor_per_kb`, which is its minrelaytxfee; both in BCH per kB.
+std::string render_mempool_info(blockchain::mempool_totals const& totals,
+                                uint64_t minimum_fee_per_kb, uint64_t relay_floor);
 std::string render_mempool_entry(blockchain::mempool_entry_info const& entry,
                                  hash_list const& depends, hash_list const& spentby);
 
@@ -87,6 +102,24 @@ std::string render_network_hash_ps(uint256_t const& work_before, uint256_t const
 // The estimatefee result: `byte_fee_satoshis` per byte as BCH per kB, rounded
 // to whole satoshis per kB.
 std::string render_estimate_fee(float byte_fee_satoshis);
+
+// What testmempoolaccept found for one transaction.
+struct mempool_accept_result {
+    hash_digest txid;
+    bool allowed = false;
+    uint64_t size = 0;           // serialized bytes, when allowed
+    uint64_t vsize = 0;          // virtual bytes, the size its fee rate is per, when allowed
+    uint64_t fee = 0;            // satoshis, when allowed
+    std::string reject_reason;   // when refused
+    std::string reject_details;  // when refused, if there is more to say
+};
+
+// Serialize the testmempoolaccept result: a one-element array. An allowed
+// transaction carries size, vsize (the serialized size, or 50 bytes per
+// signature check if that is more: the size the mempool's fee rates are per)
+// and fees, base and effective-feerate per kB of vsize, in BCH. A refused one
+// carries reject-reason and, when set, reject-details.
+std::string render_mempool_accept(mempool_accept_result const& result);
 
 // Owned records from the header index; RPC only renders their wire format.
 using chain_tip = blockchain::header_index::chain_tip;
@@ -140,9 +173,6 @@ struct transaction_location {
     int64_t confirmations;     // -1 when its block is off the connected chain
     uint32_t block_time;
     std::optional<int64_t> confirmations_ticks = std::nullopt;
-    // The caller named the block (getrawtransaction's blockhash argument):
-    // only then is `in_active_chain` shown, as BCHN shows it.
-    bool block_named = true;
 };
 
 // The verbose getrawtransaction object: the decoderawtransaction fields, `hex`,
@@ -168,24 +198,10 @@ struct block_location {
 // transaction as verbose getrawtransaction's fields without the location;
 // otherwise (verbosity 1) by txid. With `patterns`, every scriptSig and
 // scriptPubKey of those transactions carries its byteCodePattern object.
-//
-// `fees`, when not empty, holds the fee of each transaction in satoshis, by
-// its place in the block: each one after the coinbase gets a `fee` field, in
-// BCH, between its outputs and its `hex`. Empty when the outputs the block
-// spends are not known, and then no transaction has the field.
 std::string render_block_verbose(domain::chain::block const& block, block_location const& location,
                                  bool with_transactions,
                                  domain::config::network net, domain::script_flags_t flags,
-                                 bool patterns = false,
-                                 std::span<uint64_t const> fees = {});
-
-// The fee of each transaction of a block, in satoshis, by its place in the
-// block: what its inputs spend less what its outputs pay. `spent` holds the
-// output each input spends, for every transaction after the coinbase, in block
-// order. The coinbase's entry is zero. Nothing when `spent` is not one output
-// for each input, or a transaction pays more than it spends.
-std::optional<std::vector<uint64_t>> transaction_fees(domain::chain::block const& block,
-                                                      std::span<domain::chain::output const> spent);
+                                 bool patterns = false);
 
 // getblockheader (verbose) result object. `confirmations` is -1 for a block
 // that is not on the connected chain.

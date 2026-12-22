@@ -57,6 +57,7 @@ the directory nothing is written.
 
 ## Wallet support
 
+With the Conan options `neutrino=True` and `wallet=True`,
 `kth::node::wallet::service` (`wallet/service.hpp`) answers a wallet from peers
 in a browser node, which stores no blocks: headers through the header
 organizer, script (type 1) and input prefix (type 2) filters with their
@@ -90,7 +91,7 @@ Build (Emscripten 6, `ci_utils/conan/profiles/ems6`):
 ```sh
 conan install . --output-folder=build/browser-deps --lockfile=conan-wasm.lock --lockfile-partial \
   -pr:h ci_utils/conan/profiles/ems6 --build=missing \
-  -o browser_node=True -o tests=False -o rpc=none -o consensus=False
+  -o browser_node=True -o tests=False -o rpc=none -o consensus=False -o neutrino=True -o wallet=True
 source build/browser-deps/build/Release/generators/conanbuild.sh
 cmake -S . -B build/browser -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/build/browser-deps/build/Release/generators/conan_toolchain.cmake" \

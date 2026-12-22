@@ -19,7 +19,7 @@ namespace {
 
 // Empty scripts and those that start with OP_RETURN have no key.
 bool keyed_script(data_chunk const& script) {
-    return ! script.empty() && script.front() != static_cast<uint8_t>(domain::machine::opcode::return_);
+    return ! script.empty() && script.front() != uint8_t(domain::machine::opcode::return_);
 }
 
 } // namespace

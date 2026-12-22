@@ -163,17 +163,14 @@ void peer_impl::update_status() {
     // peer), wakes whoever waits on changes.
     auto moved = next.tip != announced_tip;
     if (moved) announced_tip = next.tip;
-    {
-        std::lock_guard<std::mutex> guard(status_mutex);
-        moved = moved || next.synced != snapshot.synced || next.error != snapshot.error || next.refused != snapshot.refused;
-        snapshot = std::move(next);
-    }
+    auto const last = snapshot.load();
+    moved = moved || next.synced != last->synced || next.error != last->error || next.refused != last->refused;
+    snapshot.store(boost::make_shared<status const>(std::move(next)));
     if (moved) changes.bump();
 }
 
 status peer_impl::current() const {
-    std::lock_guard<std::mutex> guard(status_mutex);
-    return snapshot;
+    return *snapshot.load();
 }
 
 // ============================================================================

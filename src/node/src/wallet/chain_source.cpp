@@ -19,7 +19,6 @@
 #include <deque>
 #include <future>
 #include <map>
-#include <mutex>
 #include <set>
 #include <stop_token>
 #include <thread>
@@ -33,6 +32,9 @@
 #include <asio/post.hpp>
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
+
+#include <boost/smart_ptr/atomic_shared_ptr.hpp>
+#include <boost/smart_ptr/make_shared.hpp>
 
 #include <spdlog/spdlog.h>
 
@@ -78,8 +80,8 @@ struct chain_impl final : service::impl {
     std::string last_error;
     uint64_t blocks_read = 0;
 
-    mutable std::mutex status_mutex;
-    status snapshot;
+    // Written on the service's thread, read from any.
+    boost::atomic_shared_ptr<status const> snapshot;
     std::atomic<bool> stopping{false};
 
     std::unique_ptr<::asio::io_context> io;
@@ -145,17 +147,15 @@ struct chain_impl final : service::impl {
         next.transaction_keys = true;
         next.blocks_downloaded = blocks_read;
         next.error = last_error;
-        std::lock_guard<std::mutex> guard(status_mutex);
-        snapshot = std::move(next);
+        snapshot.store(boost::make_shared<status const>(std::move(next)));
     }
 
     status current() const override {
-        std::lock_guard<std::mutex> guard(status_mutex);
-        return snapshot;
+        return *snapshot.load();
     }
 
     ::asio::awaitable<std::expected<block_ptr, std::error_code>> fetch_block(uint32_t height) {
-        // The node stores no body for the genesis block; it is known.
+        // The genesis block is known without reading it.
         if (height == 0) co_return std::make_shared<domain::chain::block const>(detail::genesis_of(network));
         auto fetched = co_await chain.fetch_block(size_t(height));
         if ( ! fetched) co_return std::unexpected(fetched.error());

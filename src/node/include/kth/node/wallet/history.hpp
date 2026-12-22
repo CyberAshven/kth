@@ -5,6 +5,10 @@
 #ifndef KTH_NODE_WALLET_HISTORY_HPP
 #define KTH_NODE_WALLET_HISTORY_HPP
 
+#if ! defined(KTH_WITH_WALLET)
+#error "Wallet support is an optional feature: build with the Conan options neutrino=True and wallet=True."
+#endif
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -24,9 +28,7 @@ namespace kth::node::wallet {
 // Histories built from whole blocks. A watched target is a locking script,
 // a script known by its SHA-256, or a token category. Its history is every
 // output a block creates for it and every input that spends one of its
-// earlier outputs, found by outpoint. Spending an output puts the spent
-// script (and category) in the spending block's filter, so the filters point
-// to every block that matters.
+// earlier outputs, found by outpoint.
 
 /// Which outputs a balance or a list of unspent outputs counts.
 enum class token_filter : uint8_t {
@@ -117,8 +119,7 @@ struct utxo {
 };
 
 /// The confirmed state of one target.
-class KND_API target_state {
-public:
+struct KND_API target_state {
     /// Watched from `start` on: blocks below it are never applied.
     target_state(target watched, uint32_t start);
 
@@ -178,11 +179,10 @@ struct mempool_tx {
     uint64_t sequence;
 };
 
-/// The client's own copy of the mempool, filled by ordinary transaction
-/// relay: peers announce every transaction they accept and the client fetches
-/// all of them, so nothing it asks for says what it watches.
-class KND_API mempool_copy {
-public:
+/// The wallet's own copy of the mempool, held to a number of bytes: on a full
+/// node, the transactions of the node's mempool. A fee is known when the
+/// values of all the outputs its transaction spends are.
+struct KND_API mempool_copy {
     /// The value of a confirmed output, when the client knows it.
     using value_lookup = std::function<std::optional<uint64_t>(domain::chain::point const&)>;
 
