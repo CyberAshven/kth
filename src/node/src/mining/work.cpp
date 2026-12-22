@@ -310,7 +310,7 @@ std::optional<declared_work> make_declared_work(blockchain::mining_template cons
         work.coinbase_tx_prefix.end());
     work.coinbase_tx_outputs.assign(work.coinbase_tx_suffix.begin() + 4,
         work.coinbase_tx_suffix.end() - 4);
-    work.merkle_path = merkle_path_of(tmpl.selection.txs);
+    work.merkle_path = coinbase_merkle_branch(tmpl.selection.txs);
     work.upstream_extranonce_prefix = upstream_prefix;
     work.upstream_extranonce_size = upstream_extranonce_size;
     return work;
@@ -370,7 +370,7 @@ std::optional<declared_work> make_payout_work(blockchain::mining_template const&
     work.coinbase_input_sequence = input_sequence;
     work.coinbase_locktime = locktime;
     work.fixed_script = true;
-    work.merkle_path = merkle_path_of(tmpl.selection.txs);
+    work.merkle_path = coinbase_merkle_branch(tmpl.selection.txs);
     work.upstream_extranonce_prefix = upstream_prefix;
     work.upstream_extranonce_size = upstream_extranonce_size;
     return work;
