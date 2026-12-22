@@ -11,14 +11,13 @@ namespace kth::blockchain {
 using database::header_index;
 using database::header_status;
 
-namespace {
-
 std::expected<prune_result, database::result_code>
-prune_block_files_below(header_index& index, database::block_store& store,
-                        uint32_t limit) {
+prune_block_files(header_index& index, database::block_store& store,
+                  uint32_t built_height, uint32_t keep_blocks) {
     prune_result result;
     result.first_file = store.first_file();
 
+    auto const limit = prune_height(built_height, keep_blocks);
     if (limit == 0) {
         return result;
     }
@@ -61,22 +60,5 @@ prune_block_files_below(header_index& index, database::block_store& store,
     result.first_file = store.first_file();
     return result;
 }
-
-} // namespace
-
-std::expected<prune_result, database::result_code>
-prune_block_files(header_index& index, database::block_store& store,
-                  uint32_t built_height, uint32_t keep_blocks) {
-    return prune_block_files_below(index, store, prune_height(built_height, keep_blocks));
-}
-
-#if defined(KTH_CURRENCY_BCH)
-std::expected<prune_result, database::result_code>
-prune_block_files(header_index& index, database::block_store& store,
-                  uint32_t built_height, uint32_t keep_blocks,
-                  domain::chain::block_ticks const& ticks) {
-    return prune_block_files_below(index, store, prune_height(built_height, keep_blocks, ticks));
-}
-#endif
 
 } // namespace kth::blockchain
