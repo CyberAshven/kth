@@ -39,11 +39,10 @@ the proxy's socket address. Numeric peers retain their per-peer database and ban
 records. Tor v3 onion addresses are validated, kept in the peer database, and
 retain their own ban and misbehavior records. They are sent to the proxy as
 domain-name CONNECT requests and are never resolved locally or dialled directly.
-Onion addresses that seeds announce are kept and relayed in `addrv2` even without
-a proxy; automatic selection skips them until a proxy is configured, and drops
-one that cannot be reached, as it drops an IP address. I2P addresses are kept
-and relayed the same way, and never dialled. Legacy `addr` messages carry IP
-addresses only. Other hostname destinations have distinct runtime identities but no peer
+Onion addresses that seeds and peers announce are kept, and relayed in `addrv2`,
+only with a proxy configured: without one the node could not dial them. One that
+cannot be reached is dropped, as an IP address is. I2P addresses are not kept, as
+nothing here reaches them. Legacy `addr` messages carry IP addresses only. Other hostname destinations have distinct runtime identities but no peer
 database records, bans, misbehavior scores, performance samples, or cooldowns
 because their numeric addresses are unknown. An error that would ban a numeric
 peer on its own disconnects a hostname peer.
