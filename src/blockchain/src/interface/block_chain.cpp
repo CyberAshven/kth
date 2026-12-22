@@ -3662,14 +3662,14 @@ block_chain::fetch_mining_template(blockchain::coinbase_reserve reserve, std::op
 #else
         bool const faster_blocks_active = false;
 #endif
-        int64_t const min_time_64 = static_cast<int64_t>(mtp_prev) + 1;
+        int64_t const min_time_64 = int64_t(mtp_prev) + 1;
         int64_t const max_time_64 = domain::chain::max_block_time(
-            faster_blocks_active, static_cast<int64_t>(mtp_prev), static_cast<int64_t>(at));
+            faster_blocks_active, int64_t(mtp_prev), int64_t(at));
         if (min_time_64 > max_time_64) {
             return std::unexpected(error::futuristic_timestamp);
         }
-        value.max_time = static_cast<uint32_t>(std::clamp<int64_t>(
-            max_time_64, 0, static_cast<int64_t>(std::numeric_limits<uint32_t>::max())));
+        value.max_time = uint32_t(std::clamp<int64_t>(
+            max_time_64, 0, int64_t(std::numeric_limits<uint32_t>::max())));
         value.current_time = std::min(std::max(value.min_time, at), value.max_time);
         value.bits = publication->state->get_next_work_required(value.current_time);
         return value;
@@ -3797,14 +3797,14 @@ block_chain::fetch_mining_template(blockchain::coinbase_reserve reserve, std::op
 #else
     bool const faster_blocks_active = false;
 #endif
-    int64_t const min_time_64 = static_cast<int64_t>(mtp_prev) + 1;
+    int64_t const min_time_64 = int64_t(mtp_prev) + 1;
     int64_t const max_time_64 = domain::chain::max_block_time(
-        faster_blocks_active, static_cast<int64_t>(mtp_prev), static_cast<int64_t>(now));
+        faster_blocks_active, int64_t(mtp_prev), int64_t(now));
     if (min_time_64 > max_time_64) {
         co_return std::unexpected(error::futuristic_timestamp);
     }
-    auto const clamped_max_time = static_cast<uint32_t>(std::clamp<int64_t>(
-        max_time_64, 0, static_cast<int64_t>(std::numeric_limits<uint32_t>::max())));
+    auto const clamped_max_time = uint32_t(std::clamp<int64_t>(
+        max_time_64, 0, int64_t(std::numeric_limits<uint32_t>::max())));
     auto const clamped_cur_time = std::min(std::max(mtp_prev + 1u, now), clamped_max_time);
 
     // 0x20000000: the BIP9 version base. BCH has no active version-bits signaling,

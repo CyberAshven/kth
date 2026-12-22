@@ -268,9 +268,9 @@ mining_template make_mining_template(
     bool const faster_blocks_active = false;
 #endif
     auto const max_time_64 = domain::chain::max_block_time(
-        faster_blocks_active, static_cast<int64_t>(median_time_past), static_cast<int64_t>(now));
-    auto const max_time = static_cast<uint32_t>(std::clamp<int64_t>(
-        max_time_64, 0, static_cast<int64_t>(std::numeric_limits<uint32_t>::max())));
+        faster_blocks_active, int64_t(median_time_past), int64_t(now));
+    auto const max_time = uint32_t(std::clamp<int64_t>(
+        max_time_64, 0, int64_t(std::numeric_limits<uint32_t>::max())));
     auto const current_time = min_time <= max_time
         ? std::min(std::max(min_time, now), max_time)
         : std::max(min_time, now);
