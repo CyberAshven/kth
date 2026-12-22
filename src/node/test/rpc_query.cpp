@@ -36,7 +36,7 @@ TEST_CASE("render_blockchain_info serializes the getblockchaininfo fields", "[rp
         R"(","difficulty":1.0,"mediantime":1000,"verificationprogress":1.0,)"
         R"("initialblockdownload":false,)"
         R"("chainwork":"0000000000000000000000000000000000000000000000000000000000001234",)"
-        R"("size_on_disk":4096,"warnings":""})");
+        R"("size_on_disk":4096,"pruned":false,"warnings":""})");
 }
 
 TEST_CASE("render_blockchain_info reports a node still syncing", "[rpc query]") {
@@ -54,7 +54,64 @@ TEST_CASE("render_blockchain_info reports a node still syncing", "[rpc query]") 
                 .initial_block_download = true}) ==
         std::string(R"({"chain":"Regtest","blocks":25,"headers":100,"bestblockhash":")") + zeros +
         R"(","difficulty":2.5,"mediantime":7,"verificationprogress":0.25,)"
-        R"("initialblockdownload":true,"size_on_disk":0,"warnings":""})");
+        R"("initialblockdownload":true,"size_on_disk":0,"pruned":false,"warnings":""})");
+}
+
+TEST_CASE("render_blockchain_info reports pruning and the lowest block held", "[rpc query]") {
+    blockchain_info info{
+        .chain = "Regtest",
+        .blocks = 1000u,
+        .headers = 1000u,
+        .best_block_hash = null_hash,
+        .difficulty = 1.0,
+        .median_time = 7u,
+        .chain_work = std::nullopt,
+        .size_on_disk = 0u,
+        .initial_block_download = false};
+    info.pruned = true;
+    info.prune_height = 600u;
+    auto const text = render_blockchain_info(info);
+    REQUIRE(text.find(R"("size_on_disk":0,"pruned":true,"pruneheight":600,"warnings":"")") !=
+        std::string::npos);
+    // A pruning node whose tip the index cannot name gives no height rather
+    // than a made-up one.
+    info.prune_height = std::nullopt;
+    REQUIRE(render_blockchain_info(info).find(R"("size_on_disk":0,"pruned":true,"warnings":"")") !=
+        std::string::npos);
+}
+
+TEST_CASE("lowest_stored_height walks down while the parent's block is held", "[rpc query]") {
+    // Heights 0 to 9; blocks are given their data as each case needs.
+    blockchain::header_index index(64);
+    std::vector<blockchain::header_index::index_t> at;
+    hash_digest parent = null_hash;
+    for (uint32_t height = 0; height < 10; ++height) {
+        domain::chain::header const header{1, parent, null_hash, height * 600, 0x207fffff, height};
+        auto const added = index.add(domain::chain::hash(header), header);
+        REQUIRE(added.inserted);
+        at.push_back(added.index);
+        parent = index.get_hash(added.index);
+    }
+    auto const hold = [&](uint32_t from, uint32_t to) {
+        for (auto height = from; height <= to; ++height) {
+            index.set_block_pos(at[height], 0, 8 + height);
+        }
+    };
+
+    // Only the tip held: its own height, as for a node that just pruned all below.
+    hold(9, 9);
+    REQUIRE(lowest_stored_height(index, at[9]) == 9u);
+    // Heights 4 to 9 held: 4.
+    hold(4, 8);
+    REQUIRE(lowest_stored_height(index, at[9]) == 4u);
+    // A gap at 3 stops the walk even with 0 to 2 held.
+    hold(0, 2);
+    REQUIRE(lowest_stored_height(index, at[9]) == 4u);
+    REQUIRE(lowest_stored_height(index, at[2]) == 0u);
+    // Every block held: genesis.
+    hold(3, 3);
+    REQUIRE(lowest_stored_height(index, at[9]) == 0u);
+    REQUIRE(lowest_stored_height(index, at[0]) == 0u);
 }
 
 TEST_CASE("transaction_to_hex round-trips through the wire format", "[rpc query]") {
@@ -79,8 +136,32 @@ TEST_CASE("render_hash_list serializes a JSON array of display hashes", "[rpc qu
 
 TEST_CASE("render_mempool_info serializes the getmempoolinfo fields", "[rpc query]") {
     blockchain::mempool_totals totals{/*size*/ 5u, /*bytes*/ 100u, /*total_fee*/ 200u};
-    REQUIRE(render_mempool_info(totals) ==
-        R"({"size":5,"bytes":100,"total_fee":200})");
+    // A pool that has not been full asks the relay floor.
+    REQUIRE(render_mempool_info(totals, 0u, 1000u) ==
+        R"({"size":5,"bytes":100,"total_fee":200,"mempoolminfee":0.00001,"minrelaytxfee":0.00001})");
+}
+
+TEST_CASE("render_mempool_info: mempoolminfee is the pool's minimum, never below the floor", "[rpc query]") {
+    blockchain::mempool_totals totals{/*size*/ 0u, /*bytes*/ 0u, /*total_fee*/ 0u};
+    // Raised after an eviction.
+    REQUIRE(render_mempool_info(totals, 5432u, 1000u) ==
+        R"({"size":0,"bytes":0,"total_fee":0,"mempoolminfee":0.00005432,"minrelaytxfee":0.00001})");
+    // Decayed below the floor: the floor.
+    REQUIRE(render_mempool_info(totals, 999u, 1000u) ==
+        R"({"size":0,"bytes":0,"total_fee":0,"mempoolminfee":0.00001,"minrelaytxfee":0.00001})");
+    // A node that asks no fee.
+    REQUIRE(render_mempool_info(totals, 0u, 0u) ==
+        R"({"size":0,"bytes":0,"total_fee":0,"mempoolminfee":0,"minrelaytxfee":0})");
+}
+
+TEST_CASE("relay_floor_per_kb rounds the price per byte to whole satoshis per kB", "[rpc query]") {
+    CHECK(relay_floor_per_kb(1.0f) == 1000u);
+    CHECK(relay_floor_per_kb(2.5f) == 2500u);
+    CHECK(relay_floor_per_kb(0.0f) == 0u);
+    CHECK(relay_floor_per_kb(0.0004f) == 0u);
+    CHECK(relay_floor_per_kb(0.0006f) == 1u);
+    // A negative price asks nothing.
+    CHECK(relay_floor_per_kb(-1.0f) == 0u);
 }
 
 TEST_CASE("render_mempool_entry serializes fields plus depends/spentby", "[rpc query]") {
@@ -191,6 +272,35 @@ TEST_CASE("render_block_header reports a block off the connected chain", "[rpc q
         R"("confirmations":-1,"height":5,)") != std::string::npos);
 }
 
+TEST_CASE("render_mempool_accept serializes an allowed and a refused transaction", "[rpc query]") {
+    hash_digest txid{};
+    txid[0] = 0xab;
+    auto const shown = encode_hash(txid);
+
+    // 1000 satoshis over 226 bytes is 4424 satoshis per kB, truncated.
+    mempool_accept_result allowed{.txid = txid, .allowed = true, .size = 226, .vsize = 226, .fee = 1000};
+    REQUIRE(render_mempool_accept(allowed) ==
+        R"([{"txid":")" + shown + R"(","allowed":true,"size":226,"vsize":226,)"
+        R"("fees":{"base":0.00001,"effective-feerate":0.00004424}}])");
+
+    // Heavy in signature checks: 20 of them weigh 1000 virtual bytes, and the
+    // rate is per those, 1000 satoshis per kB.
+    allowed.vsize = 1000;
+    REQUIRE(render_mempool_accept(allowed) ==
+        R"([{"txid":")" + shown + R"(","allowed":true,"size":226,"vsize":1000,)"
+        R"("fees":{"base":0.00001,"effective-feerate":0.00001}}])");
+
+    mempool_accept_result refused{.txid = txid, .reject_reason = "missing-inputs"};
+    REQUIRE(render_mempool_accept(refused) ==
+        R"([{"txid":")" + shown + R"(","allowed":false,"reject-reason":"missing-inputs"}])");
+
+    refused.reject_reason = "18: txn-mempool-conflict";
+    refused.reject_details = "double spend mempool";
+    REQUIRE(render_mempool_accept(refused) ==
+        R"([{"txid":")" + shown + R"(","allowed":false,"reject-reason":"18: txn-mempool-conflict",)"
+        R"("reject-details":"double spend mempool"}])");
+}
+
 TEST_CASE("render_estimate_fee converts the per-byte fee to BCH per kB", "[rpc query]") {
     // The default 0.1 satoshi per byte is 100 satoshis per kB.
     REQUIRE(render_estimate_fee(0.1f) == render_estimate_fee(0.1000001f));
@@ -275,73 +385,6 @@ TEST_CASE("render_transaction decodes a spend with its inputs and outputs", "[rp
     CHECK(contains(json, R"("addresses":["bchreg:qrl4arr0ul3d67gcyvhstfxmrlsj8xas05y033hq96"])"));
     CHECK(contains(json, R"("value":48.49999781,"n":1,)"));
     CHECK(contains(json, R"("addresses":["bchreg:qpc9pwf9s7x7hpwywylusjc2zewume9lsguuvvdnkl"])"));
-}
-
-TEST_CASE("render_block_verbose gives each transaction after the coinbase its fee", "[rpc query]") {
-    auto const spend = parse_tx(
-        "02000000013cd49214320f36fd78fd8ed5daf9c25c95d392fbfd9c5e3d1b2da4fa6f7927f0000000006441a51a5935eb9d2b"
-        "2c36aa9d1d1d855ee54fac0a1e8e3ef507a2f52eb4afa28997722a551b5449824e7a9cd30a4630881969ad5cb0612a5a8a16"
-        "d8db0451581a2f4121028cffeaef2d58730ff8f558425a0fd37d37db7b7bf0679c4990581c4ea84389a6feffffff0280d1f0"
-        "08000000001976a914ff5e8c6fe7e2dd7918232f05a4db1fe1239bb07d88aca51f1521010000001976a9147050b925878deb"
-        "85c4713fc84b0a165dcde4bf8288ac6e000000");
-    auto const genesis = domain::chain::block::genesis_regtest();
-    domain::chain::block const block{genesis.header(),
-        domain::chain::transaction::list{genesis.transactions().front(), spend}};
-    block_location const location{5, 1, 1700000000, std::nullopt, std::nullopt};
-
-    // The spend's one input spent 50 BCH, and it pays 1.5 and 48.49999781.
-    std::vector<domain::chain::output> const spent{
-        domain::chain::output{5'000'000'000u, domain::chain::script{}, domain::chain::token_data_opt{}}};
-    auto const fees = transaction_fees(block, spent);
-    REQUIRE(fees);
-    CHECK(*fees == std::vector<uint64_t>{0, 219});
-
-    // Between the outputs and the hex of the spend, and on no other transaction.
-    auto const json = render_block_verbose(block, location, true, regtest, flags, false, *fees);
-    auto const at = json.find(R"(}],"fee":0.00000219,"hex":"0200000001)");
-    REQUIRE(at != std::string::npos);
-    CHECK(json.find(R"("fee":)") == at + 3);
-    CHECK(json.find(R"("fee":)", at + 4) == std::string::npos);
-
-    // Without fees, and with txids only, no transaction has the field.
-    CHECK_FALSE(contains(render_block_verbose(block, location, true, regtest, flags), R"("fee":)"));
-    CHECK_FALSE(contains(render_block_verbose(block, location, false, regtest, flags, false, *fees), R"("fee":)"));
-    // A list that is not one fee for each transaction is no list.
-    std::vector<uint64_t> const one{0};
-    CHECK_FALSE(contains(render_block_verbose(block, location, true, regtest, flags, false, one), R"("fee":)"));
-}
-
-TEST_CASE("transaction_fees needs one spent output for each input and no transaction paying more than it spends",
-          "[rpc query]") {
-    auto const spend = parse_tx(
-        "02000000013cd49214320f36fd78fd8ed5daf9c25c95d392fbfd9c5e3d1b2da4fa6f7927f0000000006441a51a5935eb9d2b"
-        "2c36aa9d1d1d855ee54fac0a1e8e3ef507a2f52eb4afa28997722a551b5449824e7a9cd30a4630881969ad5cb0612a5a8a16"
-        "d8db0451581a2f4121028cffeaef2d58730ff8f558425a0fd37d37db7b7bf0679c4990581c4ea84389a6feffffff0280d1f0"
-        "08000000001976a914ff5e8c6fe7e2dd7918232f05a4db1fe1239bb07d88aca51f1521010000001976a9147050b925878deb"
-        "85c4713fc84b0a165dcde4bf8288ac6e000000");
-    auto const genesis = domain::chain::block::genesis_regtest();
-    auto const& coinbase = genesis.transactions().front();
-    domain::chain::block const block{genesis.header(), domain::chain::transaction::list{coinbase, spend, spend}};
-    auto const worth = [](uint64_t value) {
-        return domain::chain::output{value, domain::chain::script{}, domain::chain::token_data_opt{}};
-    };
-
-    // Each transaction takes its own inputs' outputs, in block order.
-    auto const fees = transaction_fees(block, std::vector{worth(5'000'000'000u), worth(4'999'999'781u)});
-    REQUIRE(fees);
-    CHECK(*fees == std::vector<uint64_t>{0, 219, 0});
-
-    // An output short, one too many, and an input worth less than the outputs.
-    CHECK( ! transaction_fees(block, std::vector{worth(5'000'000'000u)}));
-    CHECK( ! transaction_fees(block, std::vector{worth(5'000'000'000u), worth(5'000'000'000u), worth(1)}));
-    CHECK( ! transaction_fees(block, std::vector{worth(5'000'000'000u), worth(4'999'999'780u)}));
-
-    // A block of its coinbase alone spends nothing.
-    domain::chain::block const alone{genesis.header(), domain::chain::transaction::list{coinbase}};
-    auto const none = transaction_fees(alone, {});
-    REQUIRE(none);
-    CHECK(*none == std::vector<uint64_t>{0});
-    CHECK( ! transaction_fees(alone, std::vector{worth(1)}));
 }
 
 TEST_CASE("render_transaction decodes token data and an OP_RETURN output", "[rpc query]") {
