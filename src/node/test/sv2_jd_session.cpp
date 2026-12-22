@@ -32,7 +32,7 @@ constexpr uint16_t extension() {
 
 jd_session::result process(jd_session& session, uint16_t extension_type,
     uint8_t type, data_chunk const& payload) {
-    return session.process({extension_type, type, static_cast<uint32_t>(payload.size())}, payload);
+    return session.process({extension_type, type, uint32_t(payload.size())}, payload);
 }
 
 template <typename Message>
@@ -173,7 +173,7 @@ void refuse_incomplete(Message const& message, Factory factory) {
     for (size_t size = 0; size < bytes.size(); ++size) {
         CAPTURE(Message::message_type, size);
         auto session = factory();
-        data_chunk const short_bytes(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size));
+        data_chunk const short_bytes(bytes.begin(), bytes.begin() + ptrdiff_t(size));
         require_closed(session, process(session, extension<Message>(), Message::message_type, short_bytes));
     }
     auto session = factory();
@@ -296,7 +296,7 @@ TEST_CASE("sv2 jd setup refuses wrong versions flags directions and malformed re
 }
 
 TEST_CASE("sv2 jd extended channel replies must match and leave bounded extranonce space", "[sv2 jd]") {
-    for (unsigned variant = 0; variant < 6; ++variant) {
+    for (uint32_t variant = 0; variant < 6; ++variant) {
         CAPTURE(variant);
         auto success = opened();
         if (variant == 0) success.request_id = 2;
@@ -565,7 +565,7 @@ TEST_CASE("sv2 jd closes on a frame of a BCH extension the upstream did not gran
             merge_mining_disclosure_extension}) {
         for (uint16_t const bit : {uint16_t{0}, message_header::channel_msg_flag}) {
             CAPTURE(id, bit);
-            auto const wire = static_cast<uint16_t>(id | bit);
+            auto const wire = uint16_t(id | bit);
             auto setup = waiting();
             REQUIRE(setup.ungranted(id));
             require_closed(setup, process(setup, wire, 0x00, {1}));
@@ -664,7 +664,7 @@ TEST_CASE("sv2 jd takes pool coinbase suffix chunks within the CHIP bounds", "[s
         require_closed(bare, process(bare, large_templates_extension,
             new_extended_mining_job_coinbase_suffix::message_type, to_data_chunk(chunk(11, 1))));
         auto client_message = ready();
-        require_closed(client_message, process(client_message, static_cast<uint16_t>(
+        require_closed(client_message, process(client_message, uint16_t(
             large_templates_extension | message_header::channel_msg_flag), 0x06, to_data_chunk(chunk(11, 1))));
     }
     SECTION("without the grant a chunk closes") {
@@ -712,7 +712,7 @@ TEST_CASE("sv2 jd declaration negotiates requested payout outputs and a refusal 
     auto const payload = to_data_chunk(request_extensions_success{1,
         {requested_payout_outputs_extension}});
     require_closed(channel_bit, process(channel_bit,
-        static_cast<uint16_t>(extensions_negotiation_type | message_header::channel_msg_flag),
+        uint16_t(extensions_negotiation_type | message_header::channel_msg_flag),
         request_extensions_success::message_type, payload));
 
     auto unexpected = awaiting_coinbase_only_extensions();

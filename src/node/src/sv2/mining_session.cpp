@@ -32,7 +32,7 @@ uint16_t channel_extension() {
     if constexpr (requires { Message::extension_id; }) value = Message::extension_id;
     if constexpr (requires { Message::channel_message; }) {
         if (Message::channel_message) {
-            value = static_cast<uint16_t>(value | message_header::channel_msg_flag);
+            value = uint16_t(value | message_header::channel_msg_flag);
         }
     }
     return value;
@@ -42,7 +42,7 @@ template <typename Message>
 data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{channel_extension<Message>(), Message::message_type,
-        static_cast<uint32_t>(payload.size())});
+        uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }

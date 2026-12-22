@@ -36,7 +36,7 @@ template <typename Message>
 data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{framed_extension_type<Message>(),
-        Message::message_type, static_cast<uint32_t>(payload.size())});
+        Message::message_type, uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -182,7 +182,7 @@ std::optional<domain::chain::output::list> pool_outputs(byte_span bytes, uint64_
         return std::nullopt;
     }
     domain::chain::output::list outputs;
-    outputs.reserve(static_cast<size_t>(*count));
+    outputs.reserve(size_t(*count));
     for (size_t i = 0; i < *count; ++i) {
         auto output = domain::chain::output::from_data(source, true);
         if ( ! output || output->value() != 0 || output->token_data()) return std::nullopt;
@@ -202,7 +202,7 @@ std::optional<domain::chain::output::list> payout_outputs(byte_span bytes, uint6
         return std::nullopt;
     }
     domain::chain::output::list outputs;
-    outputs.reserve(static_cast<size_t>(*count));
+    outputs.reserve(size_t(*count));
     uint64_t sum = 0;
     for (size_t i = 0; i < *count; ++i) {
         auto output = domain::chain::output::from_data(source, true);
@@ -813,7 +813,7 @@ jd_declaration::result jd_declaration::process(jd_peer peer,
     // Ignore it and leave the declaration now in flight alone.
     if (auto const id = reply_request_id(peer, header, payload); id && retired(*id)) {
         spdlog::debug("[sv2 jd] ignoring reply type {} for retired request {}",
-            static_cast<unsigned>(header.msg_type), *id);
+            uint32_t(header.msg_type), *id);
         return {};
     }
     if (header.extension() == requested_payout_outputs_extension) {

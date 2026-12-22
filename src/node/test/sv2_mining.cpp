@@ -67,7 +67,7 @@ template <typename Message>
 data_chunk frame(Message const& message) {
     auto const payload = to_data_chunk(message);
     auto bytes = to_data_chunk(message_header{framed_extension_type<Message>(), Message::message_type,
-        static_cast<uint32_t>(payload.size())});
+        uint32_t(payload.size())});
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;
 }
@@ -94,7 +94,7 @@ std::string payout_address(std::string_view prefix = "bchreg") {
     bytes[0] = 0x00;
     data_chunk groups;
     uint32_t accumulator = 0;
-    unsigned bits = 0;
+    uint32_t bits = 0;
     for (auto const byte : bytes) {
         accumulator = (accumulator << 8) | byte;
         bits += 8;
@@ -761,8 +761,8 @@ TEST_CASE("sv2 mining channels use the chain template and close independently", 
     byte_reader generation(byte_span(script).subspan(prefix.size(), 4));
     REQUIRE(generation.read_little_endian<uint32_t>() == extended.job.job_id);
     REQUIRE(std::equal(extended.channel.extranonce_prefix.begin(), extended.channel.extranonce_prefix.end(),
-        script.begin() + static_cast<std::ptrdiff_t>(prefix.size() + 4)));
-    REQUIRE(std::equal(extranonce.begin(), extranonce.end(), script.end() - static_cast<std::ptrdiff_t>(extranonce.size())));
+        script.begin() + ptrdiff_t(prefix.size() + 4)));
+    REQUIRE(std::equal(extranonce.begin(), extranonce.end(), script.end() - ptrdiff_t(extranonce.size())));
     REQUIRE(extended.job.merkle_path.size() == 1);
     REQUIRE(extended.job.merkle_path.front() == tx.hash());
     domain::chain::block const candidate({}, {coinbase_tx, tx});

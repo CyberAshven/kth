@@ -846,7 +846,7 @@ TEST_CASE("sv2 session answers extension negotiation only before constraints", "
     auto discarded = setup_session();
     require_silent(process(discarded, request_extensions_success{1, {}}));
     require_silent(process(discarded, request_extensions_error{1, {}, {}}));
-    require_silent(process(discarded, static_cast<uint16_t>(extensions_negotiation_type | message_header::channel_msg_flag),
+    require_silent(process(discarded, uint16_t(extensions_negotiation_type | message_header::channel_msg_flag),
         request_extensions::message_type, to_data_chunk(request_extensions{1, {}})));
     REQUIRE_FALSE(process(discarded, request_extensions{2, {large_templates_extension}}).close);
     require_silent(process(discarded, coinbase_output_constraints{100, 2}));
@@ -1166,7 +1166,7 @@ TEST_CASE("sv2 session grants BCH large templates and only that extension", "[sv
 
     // Once it is on, its messages come only from the server.
     for (uint16_t const extension : {large_templates_extension,
-            static_cast<uint16_t>(large_templates_extension | message_header::channel_msg_flag)}) {
+            uint16_t(large_templates_extension | message_header::channel_msg_flag)}) {
         for (uint8_t const type : {request_transaction_data_transactions::message_type,
                 request_transaction_data_kept::message_type, uint8_t{0x01}}) {
             CAPTURE(extension, type);
@@ -1409,7 +1409,7 @@ TEST_CASE("sv2 session bounds SubmitSolution.CoinbaseTx sequences", "[sv2 templa
         auto early = ready_session(false);
         require_closed(process(early, piece(7, 1)));
         auto channel = ready_session();
-        require_closed(process(channel, static_cast<uint16_t>(large_templates_extension | message_header::channel_msg_flag),
+        require_closed(process(channel, uint16_t(large_templates_extension | message_header::channel_msg_flag),
             submit_solution_coinbase_tx::message_type, to_data_chunk(piece(7, 1))));
     }
 }
@@ -1472,7 +1472,7 @@ TEST_CASE("sv2 session sizes the Kept bitmap to its base", "[sv2 template_provid
         REQUIRE(delta.kept->kept.size() == (count + 7) / 8);
         for (size_t index = 0; index < delta.kept->kept.size(); ++index) {
             auto const bits = std::min<size_t>(8, count - index * 8);
-            REQUIRE(delta.kept->kept[index] == static_cast<uint8_t>((1u << bits) - 1));
+            REQUIRE(delta.kept->kept[index] == uint8_t((1u << bits) - 1));
         }
         REQUIRE(delta.transactions.size() == 1);
         REQUIRE(rebuild(delta, base) == expected);
@@ -1822,6 +1822,7 @@ TEST_CASE("sv2 listener closes a connection on an oversized, partial or channel 
 
 TEST_CASE("sv2 stop ends idle and half-read connections", "[sv2 template_provider]") {
     listener_fixture fixture(loopback_settings());
+    (void)seed_chain(fixture, 5);
     auto const port = fixture.start();
     auto idle = fixture.connect(port);
     auto in_header = fixture.connect(port);
@@ -1829,10 +1830,11 @@ TEST_CASE("sv2 stop ends idle and half-read connections", "[sv2 template_provide
     auto const bytes = frame(setup());
     fixture.write(*in_header, byte_span(bytes).first(3));
     fixture.write(*in_payload, byte_span(bytes).first(message_header::size + 1));
-    // A completed setup shows the listener is serving connections by now.
+    // One set up, with its constraints sent and its work received, waits for
+    // the next work: no setup deadline is left to end it.
     auto ready = fixture.connect(port);
-    fixture.write(*ready, frame(setup()));
-    (void)fixture.receive<setup_connection_success>(*ready);
+    set_up(fixture, *ready);
+    (void)request_template(fixture, *ready);
 
     fixture.stop();
     fixture.require_closed(*idle);
@@ -2329,6 +2331,27 @@ struct noise_listener_fixture : listener_fixture {
         return std::move(*loaded);
     }
 
+    // Credentials whose certificate was signed offline for [from, until]:
+    // the authority's public key is pinned and its secret not loaded.
+    noise_credentials offline(uint32_t from, uint32_t until) {
+        auto const online = credentials();
+        REQUIRE(online.authority.has_value());
+        auto const certificate = noise_certificate::sign(online.authority->secret(),
+            online.static_key.public_key(), from, until);
+        REQUIRE(certificate.has_value());
+        noise_settings.certificate_file = (chain.dir() / "offline-certificate").string();
+        {
+            auto const bytes = certificate->bytes();
+            std::ofstream output(noise_settings.certificate_file, std::ios::binary);
+            std::copy(bytes.begin(), bytes.end(), std::ostreambuf_iterator<char>(output));
+            REQUIRE(output.good());
+        }
+        noise_settings.authority_public_key = noise_authority_key(authority);
+        auto loaded = credentials();
+        REQUIRE_FALSE(loaded.authority.has_value());
+        return loaded;
+    }
+
     void configure(noise_credentials value, ::asio::any_io_executor handshakes = {}) {
         provider = std::make_shared<template_provider>(noise_settings, io.get_executor(),
             chain.chain(), work_changes.subscribe(), std::move(value), provider_clock(clock),
@@ -2675,7 +2698,9 @@ TEST_CASE("sv2 Noise listener closes on split encrypted tag failures", "[sv2 noi
         auto const split = payload_tag ? bytes.size() - 1 : noise_transport::encrypted_header_size - 1;
         fixture.write(*client, byte_span(bytes).first(split));
         fixture.write(*client, byte_span(bytes).subspan(split));
-        fixture.finish_writing(*client);
+        // Refused as it is, with the client still able to write: a provider
+        // that took the header would wait for its payload, and the read
+        // below would end at its limit instead.
         fixture.require_closed(*client);
         fixture.stop();
     }
@@ -2716,6 +2741,60 @@ TEST_CASE("sv2 Noise listener refuses handshakes once an offline certificate exp
     noise_initiator initiator(noise_keypair::generate(), fixture.authority, fixture.clock->unix_now);
     fixture.write(*client, fixture.first_flight(initiator));
     fixture.require_closed(*client);
+    fixture.stop();
+}
+
+TEST_CASE("sv2 Noise listener does not send an offline certificate that ends while it computes the answer", "[sv2 noise]") {
+    // The client checks the window when the answer reaches it, so it is
+    // checked again before the answer is sent. The handshake is computed on
+    // an executor this case holds while the certificate ends.
+    captured_log log;
+    ::asio::io_context handshakes;
+    noise_listener_fixture fixture(handshakes.get_executor());
+    fixture.computing = &handshakes;
+    auto const now = fixture.clock->unix_now;
+    fixture.configure(fixture.offline(now - 10, now + 3), handshakes.get_executor());
+    auto const port = fixture.start();
+    // The certificate's watch has read the clock and waits.
+    REQUIRE(fixture.wait_until([&] { return fixture.clock->waits == 1; }));
+
+    // The first flight arrives in the certificate's last second, and its
+    // answer is held.
+    fixture.clock->unix_now = now + 3;
+    fixture.computing = nullptr;
+    auto const reads = fixture.clock->unix_reads;
+    auto client = fixture.connect(port);
+    noise_initiator initiator(noise_keypair::generate(), fixture.authority, fixture.clock->unix_now);
+    fixture.write(*client, fixture.first_flight(initiator));
+    REQUIRE(fixture.wait_until([&] { return fixture.clock->unix_reads == reads + 1; }));
+
+    // The certificate ends before the answer is computed: nothing is sent.
+    fixture.clock->unix_now = now + 4;
+    fixture.computing = &handshakes;
+    fixture.require_closed(*client);
+    CHECK(log.count("Refusing every Noise handshake") == 1);
+    fixture.stop();
+}
+
+TEST_CASE("sv2 Noise listener notices a system clock set past an offline certificate's end", "[sv2 noise]") {
+    // The watch waits on a steady clock, at most certificate_recheck at a
+    // time, for moments on the system clock. One set past the certificate's
+    // end, as at boot, is noticed at the next recheck, not once the wait for
+    // the middle of the window, an hour away, would have ended.
+    captured_log log;
+    noise_listener_fixture fixture;
+    auto const now = fixture.clock->unix_now;
+    fixture.configure(fixture.offline(now - 10, now + 7200));
+    (void)fixture.start();
+    REQUIRE(fixture.wait_until([&] { return fixture.clock->waits == 1; }));
+    fixture.drain();
+    CHECK(log.count("every Noise handshake is refused") == 0);
+
+    fixture.clock->unix_now = now + 7201;
+    fixture.clock->advance(template_provider::certificate_recheck);
+    REQUIRE(fixture.wait_until([&] { return log.count("every Noise handshake is refused") == 1; }));
+    // Ended already: there is nothing left to renew it before.
+    CHECK(log.count("sign a new one for the static public key") == 0);
     fixture.stop();
 }
 
@@ -2775,6 +2854,7 @@ TEST_CASE("sv2 Noise listener warns before an offline certificate ends and says 
 
 TEST_CASE("sv2 Noise stop joins partial encrypted headers and payloads", "[sv2 noise]") {
     noise_listener_fixture fixture;
+    (void)seed_chain(fixture, 5);
     auto const port = fixture.start();
     auto in_header = fixture.connect(port);
     auto header_transport = fixture.handshake(*in_header);
@@ -2787,10 +2867,22 @@ TEST_CASE("sv2 Noise stop joins partial encrypted headers and payloads", "[sv2 n
     fixture.write(*in_payload,
         byte_span(payload_bytes).first(noise_transport::encrypted_header_size + 1));
 
+    // One set up, with its constraints sent and its work received, waits for
+    // the next work: no setup deadline is left to end it.
     auto ready = fixture.connect(port);
     auto ready_transport = fixture.handshake(*ready);
     fixture.send(*ready, ready_transport, setup());
     REQUIRE(fixture.receive<setup_connection_success>(*ready, ready_transport).used_version == 2);
+    fixture.send(*ready, ready_transport, request_extensions{1, {large_templates_extension}});
+    (void)fixture.receive<request_extensions_success>(*ready, ready_transport);
+    fixture.send(*ready, ready_transport, coinbase_output_constraints{120, 3});
+    auto const work = fixture.receive<new_template>(*ready, ready_transport);
+    REQUIRE(fixture.receive<set_new_prev_hash>(*ready, ready_transport).template_id
+        == work.template_id);
+    REQUIRE(fixture.receive<template_limits>(*ready, ready_transport).template_id
+        == work.template_id);
+    REQUIRE(fixture.receive<request_transaction_data_success>(*ready, ready_transport).template_id
+        == work.template_id);
     fixture.stop();
     fixture.require_closed(*in_header);
     fixture.require_closed(*in_payload);
@@ -2798,6 +2890,10 @@ TEST_CASE("sv2 Noise stop joins partial encrypted headers and payloads", "[sv2 n
 }
 
 TEST_CASE("sv2 Noise preserves setup and frame refusal across reads", "[sv2 noise]") {
+    // As in plaintext, only a frame the client stopped sending is refused at
+    // EOF. The others are refused as they are, with the client still able to
+    // write: a provider that waited for more would not close, and the read
+    // at the end would fail at its limit.
     noise_listener_fixture fixture;
     auto client = fixture.connect(fixture.start());
     auto transport = fixture.handshake(*client);
@@ -2805,7 +2901,6 @@ TEST_CASE("sv2 Noise preserves setup and frame refusal across reads", "[sv2 nois
         auto message = setup();
         message.protocol = setup_connection::protocol_mining;
         fixture.send(*client, transport, message);
-        fixture.finish_writing(*client);
         REQUIRE(fixture.receive<setup_connection_error>(*client, transport).error_code
             == "unsupported-protocol");
     }
@@ -2817,7 +2912,6 @@ TEST_CASE("sv2 Noise preserves setup and frame refusal across reads", "[sv2 nois
         REQUIRE(bytes.has_value());
         fixture.write(*client, byte_span(*bytes).first(21));
         fixture.write(*client, byte_span(*bytes).subspan(21));
-        fixture.finish_writing(*client);
     }
     SECTION("an oversized authenticated header is refused before its payload") {
         auto plain = to_data_chunk(message_header{0, 0,
@@ -2825,9 +2919,9 @@ TEST_CASE("sv2 Noise preserves setup and frame refusal across reads", "[sv2 nois
         plain.resize(message_header::size + template_provider_session::max_payload_size + 1);
         auto const bytes = transport.encrypt_frame(plain);
         REQUIRE(bytes.has_value());
+        // The authenticated header alone: its payload is never sent.
         fixture.write(*client, byte_span(*bytes).first(21));
         fixture.write(*client, byte_span(*bytes).subspan(21, 1));
-        fixture.finish_writing(*client);
     }
     SECTION("an incomplete encrypted payload is refused at EOF") {
         auto const bytes = fixture.sealed(transport, setup());

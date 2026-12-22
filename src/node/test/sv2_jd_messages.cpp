@@ -21,7 +21,7 @@ namespace {
 
 hash_digest marked_hash(uint8_t first) {
     hash_digest hash{};
-    for (size_t i = 0; i < hash.size(); ++i) hash[i] = static_cast<uint8_t>(first + i);
+    for (size_t i = 0; i < hash.size(); ++i) hash[i] = uint8_t(first + i);
     return hash;
 }
 
@@ -616,9 +616,9 @@ TEST_CASE("sv2 jd payout verification messages keep the payout layouts", "[sv2 j
     auto const request_bytes = to_data_chunk(request);
     auto const verify_bytes = to_data_chunk(verify);
     // The request id and the token, then the identifier, then the rest as is.
-    auto const head = std::ptrdiff_t(4 + 1 + 2);
+    auto const head = ptrdiff_t(4 + 1 + 2);
     data_chunk const identifier{0x07, 'a', 'c', 'c', 't', '.', 'w', '1'};
-    auto const after = head + std::ptrdiff_t(identifier.size());
+    auto const after = head + ptrdiff_t(identifier.size());
     REQUIRE(verify_bytes.size() == request_bytes.size() + identifier.size());
     REQUIRE(std::equal(request_bytes.begin(), request_bytes.begin() + head, verify_bytes.begin()));
     REQUIRE(std::equal(identifier.begin(), identifier.end(), verify_bytes.begin() + head));
