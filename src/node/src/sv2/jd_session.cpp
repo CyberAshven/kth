@@ -5,9 +5,9 @@
 #include <kth/node/sv2/jd_session.hpp>
 
 #include <algorithm>
-#include <format>
 #include <utility>
 
+#include <fmt/format.h>
 #include <spdlog/spdlog.h>
 
 #include <kth/domain/version.hpp>
@@ -94,8 +94,8 @@ data_chunk jd_session::start() {
     setup.endpoint_port = port_;
     // sv2-spec 3.6.1: vendor names the developer and its version, and
     // hardware_version the package in use. A node has no telemetry device id.
-    setup.vendor = std::format("{} {}", kth::client_name, kth::version);
-    setup.hardware_version = std::format("{} {} full node", kth::client_name, kth::currency_name);
+    setup.vendor = fmt::format("{} {}", kth::client_name, kth::version);
+    setup.hardware_version = fmt::format("{} {} full node", kth::client_name, kth::currency_name);
     state_ = state::awaiting_setup;
     return frame(setup);
 }
