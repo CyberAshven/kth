@@ -3802,7 +3802,7 @@ TEST_CASE("sv2 JD tags forwarded shares with the downstream worker only when the
         payload.insert(payload.end(), field.begin(), field.end());
     }
     auto submission = to_data_chunk(message_header{extension<submit_shares_extended>(),
-        submit_shares_extended::message_type, static_cast<uint32_t>(payload.size())});
+        submit_shares_extended::message_type, uint32_t(payload.size())});
     submission.insert(submission.end(), payload.begin(), payload.end());
     fixture.write(miner.socket, std::move(submission));
 

@@ -142,7 +142,7 @@ Message find_message(data_chunk const& bytes) {
         REQUIRE(message_source.is_exhausted());
         return *message;
     }
-    FAIL("no frame of type " << static_cast<unsigned>(Message::message_type));
+    FAIL("no frame of type " << uint32_t(Message::message_type));
     return {};
 }
 

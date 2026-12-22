@@ -623,7 +623,7 @@ TEST_CASE("sv2 jd extension negotiation refuses misplaced, mismatched and requir
     require_closed(early_target, process(early_target, set_target{7, target()}));
     auto flagged = asking();
     require_closed(flagged, process(flagged,
-        static_cast<uint16_t>(extensions_negotiation_type | message_header::channel_msg_flag),
+        uint16_t(extensions_negotiation_type | message_header::channel_msg_flag),
         request_extensions_success::message_type, to_data_chunk(request_extensions_success{1, worker_tracking()})));
     auto client_message = asking();
     require_closed(client_message, process(client_message, request_extensions{1, worker_tracking()}));

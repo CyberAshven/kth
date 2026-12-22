@@ -741,7 +741,7 @@ TEST_CASE("sv2 mining grants worker tracking only to a RequestExtensions right a
     REQUIRE_FALSE(process(late, standard()).close);
     require_silent(process(late, request_extensions{8, {worker_hashrate_tracking_extension}}));
     auto flagged = ready();
-    require_silent(process(flagged, static_cast<uint16_t>(extensions_negotiation_type | message_header::channel_msg_flag),
+    require_silent(process(flagged, uint16_t(extensions_negotiation_type | message_header::channel_msg_flag),
         request_extensions::message_type, to_data_chunk(request_extensions{9, {worker_hashrate_tracking_extension}})));
     auto malformed = ready();
     require_closed(process(malformed, extensions_negotiation_type, request_extensions::message_type, {0x01}));

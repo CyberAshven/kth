@@ -127,7 +127,7 @@ std::optional<sv2_settings::jd_upstream> parse_jd_upstream(std::string_view text
 bool jd_local_host(std::string_view host) {
     if (host == "::1") return true;
     if (host.size() == 9 && std::equal(host.begin(), host.end(), "localhost",
-            [](char a, char b) { return (a >= 'A' && a <= 'Z' ? static_cast<char>(a - 'A' + 'a') : a) == b; })) {
+            [](char a, char b) { return (a >= 'A' && a <= 'Z' ? char(a - 'A' + 'a') : a) == b; })) {
         return true;
     }
     // parse_jd_endpoint has already refused a dotted number that is not IPv4.
