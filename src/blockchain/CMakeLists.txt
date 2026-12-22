@@ -50,22 +50,11 @@ endif()
 
 message(STATUS "Knuth: Cryptocurrency: ${CURRENCY}")
 
-# Mempool backing map: cfm (boost::concurrent_flat_map) | parlay (ParlayHash).
-# Selects the mempool's concurrent hashmap implementation at compile time so the
-# two can be A/B measured on a running node.
-set(KTH_MEMPOOL_BACKEND "cfm" CACHE STRING "Mempool backing map (cfm|parlay).")
+include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/KthParlayHash.cmake)
 
-if (${KTH_MEMPOOL_BACKEND} STREQUAL "cfm")
-  add_definitions(-DKTH_MEMPOOL_BACKEND_CFM)
-elseif (${KTH_MEMPOOL_BACKEND} STREQUAL "parlay")
-  add_definitions(-DKTH_MEMPOOL_BACKEND_PARLAY)
-  # Vendored, header-only; SYSTEM so its deprecation warnings stay out of KTH.
-  include_directories(SYSTEM ${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/parlayhash/include)
-else()
-  message(FATAL_ERROR "Invalid mempool backend: ${KTH_MEMPOOL_BACKEND} (expected cfm|parlay)")
+if(NOT KTH_BROWSER_NODE)
+  find_package(Parlay 2.4.0 CONFIG REQUIRED)
 endif()
-
-message(STATUS "Knuth: Mempool backend: ${KTH_MEMPOOL_BACKEND}")
 
 # Header index capacity (number of headers for static array allocation)
 # Default: one-minute tempnet through 2030, with its 600-second history (aligned to 2^16)
@@ -205,8 +194,8 @@ set(kth_sources_just_legacy
   src/validate/validate_transaction.cpp
   src/settings.cpp
   src/finalization.cpp
+  src/prune.cpp
   src/parking.cpp
-  src/spent_outputs.cpp
   src/utxo_builder.cpp
         src/utxo_deletion_sweep.cpp
 )
@@ -232,7 +221,6 @@ set(kth_headers
   include/kth/blockchain/interface/block_chain.hpp
   include/kth/blockchain/define.hpp
   include/kth/blockchain/header_index.hpp
-  include/kth/blockchain/spent_outputs.hpp
   include/kth/blockchain/abla_pipeline.hpp
   include/kth/blockchain/chain_progress.hpp
   include/kth/blockchain/tick_schedule.hpp
@@ -258,6 +246,7 @@ set(kth_headers
   include/kth/blockchain/pools/branch.hpp
   include/kth/blockchain/pools/block_pool.hpp
   include/kth/blockchain/pools/header_organizer.hpp
+  include/kth/blockchain/pools/transaction_admission.hpp
   include/kth/blockchain/pools/transaction_organizer.hpp
   include/kth/blockchain/finalization.hpp
   include/kth/blockchain/parking.hpp
@@ -296,6 +285,14 @@ endif()
 # endif(WITH_CONSENSUS)
 
 target_link_libraries(${PROJECT_NAME} PUBLIC database::database)
+# The scheduler fork_join_for runs on. Before ParlayHash, which carries a copy
+# of these headers of its own: the ones found first are the ones used.
+if(NOT KTH_BROWSER_NODE)
+  target_link_libraries(${PROJECT_NAME} PUBLIC Parlay::parlay)
+endif()
+if(KTH_MEMPOOL_BACKEND STREQUAL "parlay")
+  target_link_libraries(${PROJECT_NAME} PUBLIC ParlayHash::parlay)
+endif()
 
 if (WITH_CONSENSUS)
   target_compile_definitions(${PROJECT_NAME} PUBLIC -DWITH_CONSENSUS)
@@ -319,7 +316,6 @@ if (ENABLE_TEST)
         test/parse_block_batch.cpp
         test/header_abla_persistence.cpp
         test/header_index.cpp
-        test/spent_outputs.cpp
         test/header_organizer.cpp
         test/header_organizer_failed.cpp
         test/block_entry.cpp
@@ -357,6 +353,9 @@ if (ENABLE_TEST)
         test/block_undo.cpp
         test/reorg_undo_roundtrip.cpp
         test/undo_scan.cpp
+        test/block_store_read_within.cpp
+        test/block_store_prune.cpp
+        test/prune.cpp
         test/utxo_transition_record.cpp
         test/undo_barriers.cpp
         test/bip30_duplicate_coinbase.cpp
@@ -416,6 +415,22 @@ if (ENABLE_TEST)
     include(CTest)
     include(Catch)
     kth_register_tests(kth_blockchain_vmlimits_test)
+endif()
+
+# The hybrid signatures as the consensus library validates them
+# ------------------------------------------------------------------------------
+if (ENABLE_TEST AND KTH_WITH_HYBRID_SIGNATURES AND WITH_CONSENSUS)
+    add_executable(kth_blockchain_hybrid_signatures_test
+        test/hybrid_signatures_consensus.cpp
+    )
+
+    # The cases are those of the native interpreter's tests.
+    target_include_directories(kth_blockchain_hybrid_signatures_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../domain/test/machine)
+    target_link_libraries(kth_blockchain_hybrid_signatures_test PUBLIC ${PROJECT_NAME})
+    target_link_libraries(kth_blockchain_hybrid_signatures_test PRIVATE Catch2::Catch2WithMain)
+
+    kth_register_tests(kth_blockchain_hybrid_signatures_test)
 endif()
 
 # Tools
