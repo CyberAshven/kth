@@ -82,7 +82,7 @@ uint32_t prune_height(uint32_t built_height, uint32_t keep_blocks,
     auto const by_blocks = prune_height(built_height, keep_blocks);
     auto const tip_tick = ticks.height_to_tick(built_height);
     if (tip_tick <= network_limited_keep_ticks) return 0;
-    auto const by_ticks = static_cast<uint32_t>(
+    auto const by_ticks = uint32_t(
         ticks.tick_to_height(tip_tick - network_limited_keep_ticks));
     return std::min(by_blocks, by_ticks);
 }

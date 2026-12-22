@@ -572,12 +572,12 @@ bool block_chain::start(uint32_t disk_magic) {
                 if (auto const ticks = tick_schedule_for_tip(
                         validator, header_index_, persisted_chain_indices[*built]); ticks) {
                     first_u32 = first_height_with_undo(
-                        static_cast<uint32_t>(settings_.trusted_checkpoint_height()), *built,
+                        uint32_t(settings_.trusted_checkpoint_height()), *built,
                         prune_keep_blocks_, *ticks);
                 }
             }
 #endif
-            auto const first = static_cast<int32_t>(first_u32);
+            auto const first = int32_t(first_u32);
             for (int32_t height = first; height <= static_cast<int32_t>(*built); ++height) {
                 auto const at = static_cast<size_t>(height);
                 if (at >= persisted_chain_indices.size() ||
@@ -1178,7 +1178,7 @@ std::expected<size_t, database::result_code> block_chain::prune_block_files(uint
     pruned_at_height_ = built_height;
 
 #if defined(KTH_CURRENCY_BCH)
-    auto const built_idx = header_index_.active_at(static_cast<int32_t>(built_height));
+    auto const built_idx = header_index_.active_at(int32_t(built_height));
     validate_header const validator(settings_, chain_state_populator_.network());
     auto const ticks = tick_schedule_for_tip(validator, header_index_, built_idx);
     if ( ! ticks) {
