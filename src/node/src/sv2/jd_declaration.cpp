@@ -157,7 +157,7 @@ std::optional<domain::chain::output::list> payout_outputs(byte_span bytes, uint6
         return std::nullopt;
     }
     domain::chain::output::list outputs;
-    outputs.reserve(static_cast<size_t>(*count));
+    outputs.reserve(size_t(*count));
     uint64_t sum = 0;
     for (size_t i = 0; i < *count; ++i) {
         auto output = domain::chain::output::from_data(source, true);

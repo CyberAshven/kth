@@ -746,7 +746,7 @@ struct submission_pipeline {
 noise_transport handshake_responder(io_driver& driver, ::asio::ip::tcp::socket& socket,
     noise_keypair const& authority) {
     auto const first = driver.read(socket, noise_initiator::flight_size);
-    auto const now = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(
+    auto const now = uint32_t(std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
     auto const static_key = keypair(3);
     auto const certificate = noise_certificate::sign(authority.secret(), static_key.public_key(),
@@ -1132,7 +1132,7 @@ payout_round complete_payout(client_fixture& fixture, miner_link& miner, bool fu
     success.flags = exact ? exact_outputs_flag : 0;
     success.coinbase_tx_version = exact ? 2u : 0u;
     success.coinbase_tx_input_sequence = exact ? 0xfffffffeu : 0u;
-    success.coinbase_tx_locktime = exact ? static_cast<uint32_t>(height - 1) : 0u;
+    success.coinbase_tx_locktime = exact ? uint32_t(height - 1) : 0u;
     success.coinbase_tx_outputs = reserved;
     success.coinbase_prefix = prefix;
     fixture.jds.send(success);

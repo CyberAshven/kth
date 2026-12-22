@@ -810,7 +810,7 @@ TEST_CASE("sv2 JD exact payout outputs are the declared coinbase, in order", "[s
                 + upstream.extranonce_size);
             REQUIRE(std::equal(prefix.begin(), prefix.end(), script.begin()));
             REQUIRE(std::equal(upstream.extranonce_prefix.begin(), upstream.extranonce_prefix.end(),
-                script.begin() + std::ptrdiff_t(prefix.size())));
+                script.begin() + ptrdiff_t(prefix.size())));
             auto const installed = process(state, jd_peer::declaration,
                 declare_mining_job_success{1, {9, 8}});
             REQUIRE(installed.error.empty());
@@ -913,7 +913,7 @@ TEST_CASE("sv2 JD rejects a payout success that is not the reserved revenue", "[
     REQUIRE(with_token.error.find("invalid payout outputs") != std::string::npos);
 
     auto tall = mining_template();
-    tall.height = static_cast<size_t>(std::numeric_limits<uint32_t>::max()) + 1;
+    tall.height = size_t(std::numeric_limits<uint32_t>::max()) + 1;
     jd_declaration height("account.worker", true);
     height.use_payout_outputs(true);
     REQUIRE(height.start(tall, channel()).error.empty());
@@ -1400,7 +1400,7 @@ TEST_CASE("sv2 JD exact payout outputs refuse a coinbase version outside 1..2", 
 }
 
 TEST_CASE("sv2 JD exact payout outputs refuse a coinbase that is not final", "[sv2 jd]") {
-    auto const height = static_cast<uint32_t>(mining_template().height);
+    auto const height = uint32_t(mining_template().height);
     REQUIRE(height > 0);
 
     auto refused = requesting();
@@ -1509,7 +1509,7 @@ TEST_CASE("sv2 JD payout coinbase prefix that does not start with the sent head 
         {"another generation", answered_prefix(2)},
         {"tag before the head", [&] {
             auto prefix = answered_prefix(1);
-            std::rotate(prefix.begin(), prefix.begin() + std::ptrdiff_t(head.size()), prefix.end());
+            std::rotate(prefix.begin(), prefix.begin() + ptrdiff_t(head.size()), prefix.end());
             return prefix;
         }()},
     };

@@ -530,7 +530,7 @@ TEST_CASE("sv2 jd declaration negotiates requested payout outputs and a refusal 
     auto const payload = to_data_chunk(request_extensions_success{1,
         {requested_payout_outputs_extension}});
     require_closed(channel_bit, process(channel_bit,
-        static_cast<uint16_t>(extensions_negotiation_type | message_header::channel_msg_flag),
+        uint16_t(extensions_negotiation_type | message_header::channel_msg_flag),
         request_extensions_success::message_type, payload));
 
     auto unexpected = awaiting_extensions();

@@ -44,7 +44,7 @@ expect<std::vector<hash_digest>> read_hash_seq_u16(byte_reader& source) {
 
 expect<void> write_u16_seq(byte_writer& sink, std::vector<uint16_t> const& items) {
     if (items.size() > b0_64k_max) return std::unexpected(error::operation_failed);
-    if (auto r = sink.write_little_endian<uint16_t>(static_cast<uint16_t>(items.size())); ! r) return r;
+    if (auto r = sink.write_little_endian<uint16_t>(uint16_t(items.size())); ! r) return r;
     for (auto const item : items) {
         if (auto r = sink.write_little_endian<uint16_t>(item); ! r) return r;
     }

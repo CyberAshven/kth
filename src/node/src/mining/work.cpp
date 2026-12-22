@@ -230,11 +230,11 @@ std::optional<coinbase_parts> assemble_fixed_coinbase(data_chunk const& script_p
     auto const head = length_at + 1 + script_prefix.size();
     if (raw.size() < head + middle) return std::nullopt;
     if ( ! std::equal(extranonce_prefix.begin(), extranonce_prefix.end(),
-            raw.begin() + static_cast<std::ptrdiff_t>(head))) {
+            raw.begin() + ptrdiff_t(head))) {
         return std::nullopt;
     }
-    if ( ! std::all_of(raw.begin() + static_cast<std::ptrdiff_t>(head + extranonce_prefix.size()),
-            raw.begin() + static_cast<std::ptrdiff_t>(head + middle),
+    if ( ! std::all_of(raw.begin() + ptrdiff_t(head + extranonce_prefix.size()),
+            raw.begin() + ptrdiff_t(head + middle),
             [](uint8_t byte) { return byte == 0; })) {
         return std::nullopt;
     }
@@ -242,8 +242,8 @@ std::optional<coinbase_parts> assemble_fixed_coinbase(data_chunk const& script_p
     if (head > b0_64k_limit || raw.size() - tail > b0_64k_limit) return std::nullopt;
 
     coinbase_parts parts;
-    parts.prefix.assign(raw.begin(), raw.begin() + static_cast<std::ptrdiff_t>(head));
-    parts.suffix.assign(raw.begin() + static_cast<std::ptrdiff_t>(tail), raw.end());
+    parts.prefix.assign(raw.begin(), raw.begin() + ptrdiff_t(head));
+    parts.suffix.assign(raw.begin() + ptrdiff_t(tail), raw.end());
     parts.txid = transaction.hash();
     parts.size = raw.size();
     return parts;
