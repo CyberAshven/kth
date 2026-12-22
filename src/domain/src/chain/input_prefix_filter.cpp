@@ -5,11 +5,15 @@
 #include <kth/domain/chain/input_prefix_filter.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
+#include <span>
 
+#include <kth/infrastructure/utility/assert.hpp>
+#include <kth/infrastructure/utility/bit_reader.hpp>
+#include <kth/infrastructure/utility/bit_writer.hpp>
 #include <kth/infrastructure/utility/byte_reader.hpp>
 #include <kth/infrastructure/utility/byte_writer.hpp>
 
@@ -18,6 +22,11 @@ namespace kth::domain::chain {
 namespace {
 
 static_assert(max_input_prefix_rice_parameter < 32, "A gap and its low bits fit in a uint32.");
+
+// The first count of each Rice parameter, from 15 down to 1: the coding with
+// the fewest expected bits for that many distinct values drawn at random.
+constexpr std::array<size_t, max_input_prefix_rice_parameter> rice_parameter_from{
+    1, 2, 3, 7, 15, 30, 61, 123, 246, 494, 992, 1997, 4051, 8356, 18055};
 
 // The count as a CompactSize, in its shortest form. A filter holds at most
 // 65,536 values, so four bytes after the marker always suffice.
@@ -32,40 +41,6 @@ void append_count(data_chunk& out, size_t count) {
         out.push_back(uint8_t(count >> (8 * i)));
     }
 }
-
-// Most significant bit first. A fresh byte is zero, so the bits after the
-// last one written, the padding, are zero.
-struct bit_writer {
-    data_chunk& bytes;
-    uint8_t space = 0;
-
-    void write_bit(bool one) {
-        if (space == 0) {
-            bytes.push_back(0);
-            space = 8;
-        }
-        --space;
-        if (one) {
-            bytes.back() = uint8_t(bytes.back() | (1u << space));
-        }
-    }
-};
-
-struct bit_reader {
-    byte_span bytes;
-    size_t position = 0;
-
-    [[nodiscard]]
-    std::optional<bool> read_bit() {
-        if (position >= bytes.size() * 8) {
-            return std::nullopt;
-        }
-        auto const byte = bytes[position / 8];
-        auto const one = ((byte >> (7 - position % 8)) & 1u) != 0;
-        ++position;
-        return one;
-    }
-};
 
 } // namespace
 
@@ -95,15 +70,18 @@ input_prefix_filter build_input_prefix_filter(block const& blk) {
 }
 
 uint8_t input_prefix_rice_parameter(size_t count) {
-    // A filter with no values carries no parameter.
-    if (count == 0) {
+    // A filter with no values carries no byte after its count, and there are
+    // no more than 65,536 values.
+    if (count == 0 || count > input_prefix_values) {
         return 0;
     }
-    auto const quotient = input_prefix_rice_scale / count;
-    if (quotient == 0) {
-        return 0;
+    if (count >= input_prefix_bitmap_from) {
+        return input_prefix_bitmap;
     }
-    return uint8_t(std::bit_width(quotient) - 1);
+    // One band for each k: the bands that start at or below `count`, counted
+    // down from 16.
+    auto const started = std::ranges::upper_bound(rice_parameter_from, count) - rice_parameter_from.begin();
+    return uint8_t(input_prefix_bitmap - started);
 }
 
 data_chunk to_data(input_prefix_filter const& filter) {
@@ -121,21 +99,39 @@ data_chunk to_data(input_prefix_filter const& filter) {
     }
     auto const k = input_prefix_rice_parameter(values.size());
     out.push_back(k);
+    if (k == input_prefix_bitmap) {
+        // A bit for each of the 65,536 values, most significant first.
+        auto const start = out.size();
+        out.resize(start + input_prefix_bitmap_bytes);
+        for (auto const value : values) {
+            auto& byte = out[start + value / 8];
+            byte = uint8_t(byte | (0x80u >> (value % 8)));
+        }
+        return out;
+    }
 
-    bit_writer writer{out};
+    // Each value's gap from the one before, from 0 for the first, so its gap
+    // is the value itself: the gap shifted right by k in one-bits, a zero-bit,
+    // then its low k bits.
+    size_t bits = 0;
     uint32_t previous = 0;
     for (auto const value : values) {
-        // From 0 for the first value, so its gap is the value itself.
+        bits += size_t((uint32_t{value} - previous) >> k) + 1 + k;
+        previous = value;
+    }
+
+    // The writer fills a buffer of the stream's exact size, so no write can
+    // fall outside it. The bits after the last value, the padding, are zero.
+    auto const start = out.size();
+    out.resize(start + bytes_for_bits(bits));
+    bit_writer writer(std::span<uint8_t>{out}.subspan(start));
+    previous = 0;
+    for (auto const value : values) {
         auto const gap = uint32_t{value} - previous;
         previous = value;
-        for (auto quotient = gap >> k; quotient != 0; --quotient) {
-            writer.write_bit(true);
-        }
-        writer.write_bit(false);
-        for (auto bit = int{k}; bit > 0; --bit) {
-            writer.write_bit(((gap >> (bit - 1)) & 1u) != 0);
-        }
+        KTH_CONTRACT(writer.write_unary(gap >> k) && writer.write_bits(gap, k));
     }
+    writer.flush();
     return out;
 }
 
@@ -165,19 +161,44 @@ parse_input_prefix_filter(byte_span data) {
     if ( ! k) {
         return std::unexpected(input_prefix_filter_error::truncated);
     }
-    // Each count has one Rice parameter, so each set of values has one
-    // encoding; this also refuses any parameter above 15.
+    // Each count has one coding, so each set of values has one encoding;
+    // this also refuses 0 and anything above 16.
     if (*k != input_prefix_rice_parameter(size_t(*count))) {
         return std::unexpected(input_prefix_filter_error::rice_parameter);
     }
 
-    bit_reader bits{data.subspan(reader.position())};
+    if (*k == input_prefix_bitmap) {
+        // Exactly the bitmap's bytes, with as many bits set as the count.
+        auto const bitmap = data.subspan(reader.position());
+        if (bitmap.size() < input_prefix_bitmap_bytes) {
+            return std::unexpected(input_prefix_filter_error::truncated);
+        }
+        if (bitmap.size() > input_prefix_bitmap_bytes) {
+            return std::unexpected(input_prefix_filter_error::trailing_bytes);
+        }
+        size_t set = 0;
+        for (auto const byte : bitmap) {
+            set += size_t(std::popcount(byte));
+        }
+        if (set != *count) {
+            return std::unexpected(input_prefix_filter_error::bitmap_count);
+        }
+        filter.values.reserve(set);
+        for (uint32_t value = 0; value < input_prefix_values; ++value) {
+            if ((bitmap[value / 8] & (0x80u >> (value % 8))) != 0) {
+                filter.values.push_back(uint16_t(value));
+            }
+        }
+        return filter;
+    }
+
+    bit_reader bits(data.subspan(reader.position()));
     filter.values.reserve(size_t(*count));
     uint32_t previous = 0;
     for (uint64_t i = 0; i < *count; ++i) {
-        // The quotient in one-bits up to a zero-bit. A gap past the largest
-        // value is refused as soon as its quotient shows it, so a long run of
-        // one-bits is not read to its end.
+        // The quotient in one-bits up to a zero-bit, read a bit at a time: a
+        // gap past the largest value is refused as soon as its quotient shows
+        // it, so a long run of one-bits is not read to its end.
         uint32_t quotient = 0;
         for (;;) {
             auto const one = bits.read_bit();
@@ -192,15 +213,11 @@ parse_input_prefix_filter(byte_span data) {
                 return std::unexpected(input_prefix_filter_error::value_too_large);
             }
         }
-        uint32_t low = 0;
-        for (auto bit = *k; bit > 0; --bit) {
-            auto const one = bits.read_bit();
-            if ( ! one) {
-                return std::unexpected(input_prefix_filter_error::truncated);
-            }
-            low = (low << 1) | (*one ? 1u : 0u);
+        auto const low = bits.read_bits(*k);
+        if ( ! low) {
+            return std::unexpected(input_prefix_filter_error::truncated);
         }
-        auto const gap = (quotient << *k) | low;
+        auto const gap = (quotient << *k) | uint32_t(*low);
         // Each value is above the one before; only the first may be 0.
         if (i != 0 && gap == 0) {
             return std::unexpected(input_prefix_filter_error::repeated_value);
@@ -214,12 +231,13 @@ parse_input_prefix_filter(byte_span data) {
     }
 
     // The rest of the last byte is padding, all zeros, and nothing follows it.
-    while (bits.position % 8 != 0) {
-        if (*bits.read_bit()) {
+    while (bits.remaining_bits() % 8 != 0) {
+        auto const one = bits.read_bit();
+        if ( ! one || *one) {
             return std::unexpected(input_prefix_filter_error::padding);
         }
     }
-    if (bits.position != bits.bytes.size() * 8) {
+    if ( ! bits.is_exhausted()) {
         return std::unexpected(input_prefix_filter_error::trailing_bytes);
     }
     return filter;

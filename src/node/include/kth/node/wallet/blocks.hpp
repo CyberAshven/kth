@@ -5,6 +5,10 @@
 #ifndef KTH_NODE_WALLET_BLOCKS_HPP
 #define KTH_NODE_WALLET_BLOCKS_HPP
 
+#if ! defined(KTH_WITH_WALLET)
+#error "Wallet support is an optional feature: build with the Conan options neutrino=True and wallet=True."
+#endif
+
 #include <cstdint>
 #include <expected>
 #include <system_error>

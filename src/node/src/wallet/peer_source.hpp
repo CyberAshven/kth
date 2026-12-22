@@ -21,7 +21,6 @@
 #include <list>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <random>
 #include <set>
@@ -40,6 +39,9 @@
 #include <asio/executor_work_guard.hpp>
 #include <asio/io_context.hpp>
 #include <asio/thread_pool.hpp>
+
+#include <boost/smart_ptr/atomic_shared_ptr.hpp>
+#include <boost/smart_ptr/make_shared.hpp>
 
 #include <kth/blockchain/pools/header_organizer.hpp>
 #include <kth/blockchain/settings.hpp>
@@ -207,8 +209,8 @@ struct peer_impl final : service::impl {
     uint64_t blocks_downloaded = 0;
     std::ofstream sent_log;
 
-    mutable std::mutex status_mutex;
-    status snapshot;
+    // Written on the service's thread, read from any.
+    boost::atomic_shared_ptr<status const> snapshot{boost::make_shared<status const>()};
     std::atomic<bool> stopping{false};
 
     // Last: destroyed first, so no operation outlives what it uses.
