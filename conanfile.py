@@ -124,6 +124,10 @@ class KthRecipe(KnuthConanFileV2):
         # user. Not part of the consensus protocol, so off unless asked for.
         # It needs neutrino, whose script keys and input prefixes it uses.
         "wallet": [True, False],
+        # Signatures of two schemes at once, secp256k1 and a post-quantum one
+        # (CHIP-2026-06). A draft, in no network upgrade, so off unless asked
+        # for.
+        "hybrid_signatures": [True, False],
         "embed_utxo_bloom": [True, False],
         "utxoz_reference": [True, False],
         "asio_standalone": [True, False],
@@ -175,6 +179,7 @@ class KthRecipe(KnuthConanFileV2):
         "bloom_filters": False,
         "sv2": False,
         "wallet": False,
+        "hybrid_signatures": False,
         "embed_utxo_bloom": False,
         "utxoz_reference": False,
         "asio_standalone": True,
@@ -209,6 +214,9 @@ class KthRecipe(KnuthConanFileV2):
             raise ConanInvalidConfiguration("neutrino requires currency=BCH")
         if self.options.wallet and not self.options.neutrino:
             raise ConanInvalidConfiguration("wallet requires neutrino")
+        # The proposal is one of Bitcoin Cash.
+        if self.options.hybrid_signatures and self.options.currency != "BCH":
+            raise ConanInvalidConfiguration("hybrid_signatures requires currency=BCH")
         if self.info.settings.compiler.cppstd:
             check_min_cppstd(self, "23")
 
@@ -440,6 +448,7 @@ class KthRecipe(KnuthConanFileV2):
         tc.variables["KTH_WITH_BLOOM_FILTERS"] = option_on_off(self.options.bloom_filters)
         tc.variables["KTH_WITH_SV2"] = option_on_off(self.options.sv2)
         tc.variables["KTH_WITH_WALLET"] = option_on_off(self.options.wallet)
+        tc.variables["KTH_WITH_HYBRID_SIGNATURES"] = option_on_off(self.options.hybrid_signatures)
         tc.variables["KTH_EMBED_UTXO_BLOOM"] = option_on_off(self.options.embed_utxo_bloom)
         tc.variables["KTH_UTXOZ_REFERENCE_MODE"] = option_on_off(self.options.utxoz_reference)
         tc.variables["KTH_ASIO_STANDALONE"] = option_on_off(self.options.asio_standalone)
@@ -632,6 +641,8 @@ class KthRecipe(KnuthConanFileV2):
             infrastructure_defines.append("KTH_WITH_QRENCODE")
         if self.options.jemalloc:
             infrastructure_defines.append("KTH_WITH_JEMALLOC")
+        if self.options.hybrid_signatures:
+            infrastructure_defines.append("KTH_WITH_HYBRID_SIGNATURES")
         self.cpp_info.components["infrastructure"].defines = infrastructure_defines + sigverify_defines
         # Infrastructure directly uses GMP for big_number, independently of consensus.
         self.cpp_info.components["infrastructure"].requires = [
@@ -667,6 +678,8 @@ class KthRecipe(KnuthConanFileV2):
         self.cpp_info.components["domain"].defines = [currency_define] + static_defines + sigverify_defines
         if self.options.neutrino:
             self.cpp_info.components["domain"].defines.append("KTH_WITH_NEUTRINO")
+        if self.options.hybrid_signatures:
+            self.cpp_info.components["domain"].defines.append("KTH_WITH_HYBRID_SIGNATURES")
         # Domain depends on infrastructure and tiny-aes-c for wallet encryption
         self.cpp_info.components["domain"].requires = [
             "infrastructure",
