@@ -3626,7 +3626,7 @@ block_chain::coinbase_only_mining_template(std::optional<uint32_t> request_time)
             return std::unexpected(error::not_found);
         }
     }
-    auto const now = request_time.value_or(static_cast<uint32_t>(zulu_time()));
+    auto const now = request_time.value_or(uint32_t(zulu_time()));
     return next_block_template(*published, block_template{}, now, settings_.retarget);
 }
 
