@@ -25,8 +25,7 @@ namespace kth::domain {
 /// Pure SHV server storage: only n - popcount(n) internal nodes, in creation order.
 /// Leaf arguments must come from the same sequence as the stored nodes. Zero
 /// hashes are valid values, not sentinels. Sizes count leaves, not block heights.
-class KD_API mmr {
-public:
+struct KD_API mmr {
     [[nodiscard]] uint64_t leaf_count() const noexcept { return leaf_count_; }
     [[nodiscard]] size_t node_count() const noexcept { return nodes_.size(); }
 
@@ -59,8 +58,7 @@ private:
 
 /// Client state consists only of the leaf count and peaks, tallest first.
 /// Hash byte order and leaf-count conventions are the same as for mmr.
-class KD_API mmr_accumulator {
-public:
+struct KD_API mmr_accumulator {
     [[nodiscard]] uint64_t leaf_count() const noexcept { return leaf_count_; }
     [[nodiscard]] hash_list const& peaks() const noexcept { return peaks_; }
     [[nodiscard]] hash_digest root() const;

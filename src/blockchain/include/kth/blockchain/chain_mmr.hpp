@@ -40,8 +40,7 @@ using shv_proof_expect = std::expected<shv_proof_result, shv_miss>;
 
 /// The connected chain, independent of the active header-height mapping. Header
 /// entries remain stable when that mapping moves ahead or changes branches.
-class KB_API chain_mmr {
-public:
+struct KB_API chain_mmr {
     explicit chain_mmr(header_index const& headers) : headers_(headers) {}
 
     /// Follow this connected tip's ancestry, retaining the common prefix.
