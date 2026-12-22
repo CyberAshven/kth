@@ -86,6 +86,7 @@ option(KTH_WITH_SOCKS5 "Build outbound connections through a SOCKS5 proxy" OFF)
 option(KTH_WITH_BLOOM_FILTERS "Build serving wallets that load a bloom filter (BIP37)" OFF)
 option(KTH_WITH_SV2 "Build Stratum V2 for pools and miners" OFF)
 option(KTH_WITH_WALLET "Build wallet support in the node" OFF)
+option(KTH_WITH_HYBRID_SIGNATURES "Build the signatures of two schemes at once (CHIP-2026-06)" OFF)
 # The regular filter built is the one of Bitcoin Cash, which is not the basic
 # filter of BIP158: another currency would serve filters its wallets cannot use.
 if (KTH_WITH_NEUTRINO AND NOT CURRENCY STREQUAL "BCH")
@@ -95,6 +96,10 @@ endif()
 # to reusable addresses by the input prefixes of filter type 2.
 if (KTH_WITH_WALLET AND NOT KTH_WITH_NEUTRINO)
     message(FATAL_ERROR "KTH_WITH_WALLET requires KTH_WITH_NEUTRINO")
+endif()
+# The proposal is one of Bitcoin Cash.
+if (KTH_WITH_HYBRID_SIGNATURES AND NOT CURRENCY STREQUAL "BCH")
+    message(FATAL_ERROR "KTH_WITH_HYBRID_SIGNATURES requires CURRENCY=BCH")
 endif()
 
 # set(ENABLE_POSITION_INDEPENDENT_CODE ON)
