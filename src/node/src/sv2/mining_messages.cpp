@@ -54,7 +54,7 @@ expect<std::optional<uint32_t>> read_option_u32(byte_reader& source) {
 
 expect<void> write_b0_32(byte_writer& sink, byte_span value) {
     if (value.size() > b0_32_max) return std::unexpected(error::operation_failed);
-    if (auto r = sink.write_byte(static_cast<uint8_t>(value.size())); ! r) return r;
+    if (auto r = sink.write_byte(uint8_t(value.size())); ! r) return r;
     return sink.write_bytes(value);
 }
 
@@ -82,7 +82,7 @@ size_t option_u32_size(std::optional<uint32_t> const& value) {
 // SEQ0_64K[U32]. Reject a count the unread bytes cannot hold before allocating.
 expect<void> write_u32_seq_u16(byte_writer& sink, std::vector<uint32_t> const& items) {
     if (items.size() > b0_64k_max) return std::unexpected(error::operation_failed);
-    if (auto r = sink.write_little_endian<uint16_t>(static_cast<uint16_t>(items.size())); ! r) return r;
+    if (auto r = sink.write_little_endian<uint16_t>(uint16_t(items.size())); ! r) return r;
     for (auto const id : items) {
         if (auto r = sink.write_little_endian<uint32_t>(id); ! r) return r;
     }

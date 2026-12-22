@@ -101,7 +101,8 @@ TEST_CASE("sv2 JD validation keeps dormant settings inert and accepts both expli
     settings.jd.user_identity = std::string(255, 'x');
     settings.jd.response_timeout_seconds = 600;
     CHECK(validate_jd_settings(settings, error));
-    settings.jd.user_identity = "\xc2\xa3\xe2\x82\xac\xf0\x90\x80\x80";
+    // Printable ASCII from the space to the tilde.
+    settings.jd.user_identity = " account.worker~";
     CHECK(validate_jd_settings(settings, error));
 }
 
@@ -146,7 +147,11 @@ TEST_CASE("sv2 JD validation refuses missing prerequisites and malformed upstrea
         settings.jd.jds_authority_public_key = value;
         check(settings, "sv2.jd.jds_authority_public_key");
     }
-    for (auto const& value : {std::string{}, std::string(256, 'x'), std::string(1, '\x80'),
+    // A STR0_255 holds printable ASCII only: one below the space, one above the
+    // tilde, and any UTF-8, valid or not, is refused.
+    for (auto const& value : {std::string{}, std::string(256, 'x'), std::string(1, '\x1f'),
+        std::string(1, '\x7f'), std::string("\xc2\xa3\xe2\x82\xac\xf0\x90\x80\x80"),
+        std::string("worker\x00", 7), std::string(1, '\x80'),
         std::string("\xc0\x80"), std::string("\xc2"), std::string("\xc2x"),
         std::string("\xe0\x80\x80"), std::string("\xf0\x80\x80\x80"),
         std::string("\xed\xa0\x80"), std::string("\xf4\x90\x80\x80"), std::string(1, '\xf5')}) {
@@ -200,7 +205,7 @@ TEST_CASE("sv2 JD upstream lists preserve priority and legacy single pool settin
     CHECK(entries[1].mode == "coinbase-only");
 }
 
-TEST_CASE("sv2 JD list identities preserve UTF-8 and keep delimiter restrictions local", "[sv2 jd]") {
+TEST_CASE("sv2 JD list identities are printable ASCII and keep delimiter restrictions local", "[sv2 jd]") {
     auto legacy = configured_jd();
     legacy.jd.user_identity = "account|worker";
     std::string error;
@@ -214,11 +219,19 @@ TEST_CASE("sv2 JD list identities preserve UTF-8 and keep delimiter restrictions
     CHECK(validate_jd_settings(settings, error));
     CHECK(error.empty());
 
-    legacy.jd.user_identity = "account.\xc2\xa3\xe2\x82\xac\xf0\x90\x80\x80";
     settings.jd.enabled = true;
+    // The first and the last printable byte are kept as written; the bytes one
+    // below and one above them, and UTF-8, are refused.
+    legacy.jd.user_identity = "a ~";
     settings.jd.upstreams = {upstream_text(legacy.jd)};
     REQUIRE(validate_jd_settings(settings, error));
     CHECK(jd_upstreams(settings.jd).front().user_identity == legacy.jd.user_identity);
+    for (auto const* refused : {"a\x1f", "a\x7f", "a\xc2\xa3"}) {
+        legacy.jd.user_identity = refused;
+        settings.jd.upstreams = {upstream_text(legacy.jd)};
+        CHECK_FALSE(validate_jd_settings(settings, error));
+        CHECK(error.find("user_identity") != std::string::npos);
+    }
 }
 
 TEST_CASE("sv2 JD upstream list parsing refuses missing extra empty and oversized fields", "[sv2 jd]") {
