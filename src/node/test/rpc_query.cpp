@@ -458,10 +458,12 @@ namespace {
 
 // A pay-to-public-key-hash output: 8 bytes of value, then 26 of script.
 domain::chain::output p2pkh(uint64_t value) {
-    data_chunk bytes{0x76, 0xa9, 0x14};
-    bytes.insert(bytes.end(), 20, 0x11);
-    bytes.push_back(0x88);
-    bytes.push_back(0xac);
+    data_chunk bytes(25, 0x11);
+    bytes[0] = 0x76;
+    bytes[1] = 0xa9;
+    bytes[2] = 0x14;
+    bytes[23] = 0x88;
+    bytes[24] = 0xac;
     return domain::chain::output{value, domain::chain::script{std::move(bytes), false},
         domain::chain::token_data_opt{}};
 }
