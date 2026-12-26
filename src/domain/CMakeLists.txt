@@ -644,6 +644,7 @@ if (ENABLE_TEST AND NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
         test/chain/satoshi_words.cpp
         test/chain/byte_code_pattern.cpp
         test/chain/script.cpp
+        test/chain/token_tests.cpp
         test/chain/transaction.cpp
         test/main.cpp
 
@@ -696,6 +697,7 @@ if (ENABLE_TEST AND NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
         test/message/version.cpp
 
         test/wallet/bitcoin_uri.cpp
+        test/wallet/cashaddr_token_types.cpp
         test/wallet/ec_private.cpp
         test/wallet/derivation_path.cpp
         test/wallet/hd_private.cpp
