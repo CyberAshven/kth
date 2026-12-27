@@ -208,6 +208,41 @@ std::vector<hash_digest> txids_of(wallet::target_history const& history) {
     return out;
 }
 
+// A P2PKH spend of `prev_tx`'s output `index` paying `paid`.
+chain::transaction spend_p2pkh_outputs(
+    chain::transaction const& prev_tx, uint32_t index,
+    std::vector<std::pair<uint64_t, chain::script>> const& paid,
+    domain::script_flags_t active_flags) {
+    auto const prev_value = prev_tx.outputs()[index].value();
+    auto const prev_hash = prev_tx.hash();
+
+    chain::input::list inputs;
+    inputs.emplace_back(chain::output_point{prev_hash, index}, chain::script{}, 0xffffffff);
+
+    chain::output::list outputs;
+    outputs.reserve(paid.size());
+    for (auto const& [value, locking] : paid) {
+        outputs.emplace_back(value, locking, chain::token_data_opt{});
+    }
+
+    chain::transaction unsigned_tx(1, 0, std::move(inputs), std::move(outputs));
+    unsigned_tx.inputs()[0].previous_output().validation.cache = prev_tx.outputs()[index];
+
+    auto const sighash_type = uint8_t(infrastructure::machine::sighash_algorithm::forkid_all);
+    auto endorsement = chain::script::create_endorsement(
+        test::miner_secret(), test::miner_script(), unsigned_tx, 0, sighash_type, active_flags, prev_value);
+    REQUIRE(endorsement);
+
+    chain::input::list signed_inputs;
+    signed_inputs.emplace_back(
+        chain::output_point{prev_hash, index},
+        chain::script(chain::script::to_pay_public_key_hash_pattern_unlocking(
+            *endorsement, test::miner_public())),
+        0xffffffff);
+
+    return chain::transaction(1, 0, std::move(signed_inputs), chain::output::list(unsigned_tx.outputs()));
+}
+
 } // namespace
 
 TEST_CASE("wallet from the node's own chain: a reorganization rolls the histories back and reads the new branch", "[wallet][wallet_chain]") {
@@ -272,6 +307,156 @@ TEST_CASE("wallet from the node's own chain: a reorganization rolls the historie
     REQUIRE(coins->size() == 15u);
     // The orphaned coinbase is no longer a confirmed transaction.
     REQUIRE( ! wait_for(*own, own->transaction(orphaned, std::nullopt)));
+
+    own->stop();
+    REQUIRE(running.wait_for(30s) == std::future_status::ready);
+}
+
+TEST_CASE("wallet from the node's own chain: a reorganization with the same two-output payment on both branches replaces the confirmation without duplicating outputs", "[wallet][wallet_chain]") {
+    test::chain_fixture fixture("wallet_chain_reorg_same_tx");
+    REQUIRE(fixture.created());
+    REQUIRE(fixture.start());
+    auto& node_chain = fixture.chain();
+    constexpr uint32_t fork_height = 100;
+    auto const flags = blockchain::settings(domain::config::network::regtest).enabled_flags();
+    auto const base_time = uint32_t(zulu_time()) - (fork_height + 30) * test::block_spacing;
+
+    auto const trunk = branch_of(chain::block::genesis_regtest().hash(), 1, fork_height, 0, base_time);
+    REQUIRE(fixture.organizer().add_headers(test::headers_of(trunk)).headers_added == trunk.size());
+    test::persist_headers(fixture, trunk, 1);
+    test::connect_bodies(fixture, trunk, 1);
+
+    auto const receiver_hash = bitcoin_short_hash(data_chunk{0x42, 0x43, 0x48});
+    chain::script const receiver_script(chain::script::to_pay_public_key_hash_pattern(receiver_hash));
+    auto const receiver = wallet::target::of_script(receiver_script.bytes());
+
+    auto const& coinbase = trunk.front().transactions().front();
+    constexpr uint64_t fee = 1000;
+    constexpr uint64_t first_amount = 100'000;
+    constexpr uint64_t second_amount = 250'000;
+    auto const change = coinbase.outputs()[0].value() - first_amount - second_amount - fee;
+    auto const payment = spend_p2pkh_outputs(
+        coinbase, 0,
+        {{first_amount, receiver_script}, {second_amount, receiver_script}, {change, test::miner_script()}},
+        flags);
+    auto const payment_txid = payment.hash();
+
+    std::vector<chain::block> a;
+    a.push_back(test::mine_block(trunk.back().hash(), fork_height + 1, base_time + (fork_height + 1) * test::block_spacing, 1, {payment}, fee));
+    a.push_back(test::mine_block(a.back().hash(), fork_height + 2, base_time + (fork_height + 2) * test::block_spacing, 1, {}, 0));
+    REQUIRE(fixture.organizer().add_headers(test::headers_of(a)).headers_added == a.size());
+    test::persist_headers(fixture, a, fork_height + 1);
+    test::connect_bodies(fixture, a, fork_height + 1);
+
+    auto own = wallet::service::from_chain(node_chain, domain::config::network::regtest);
+    auto running = ::asio::co_spawn(own->executor(), own->run(), ::asio::use_future);
+    auto unwatched = wallet::service::from_chain(node_chain, domain::config::network::regtest);
+
+    auto const before = wait_for(*own, own->history(receiver));
+    REQUIRE(before);
+    REQUIRE(before->unconfirmed.empty());
+    REQUIRE(before->confirmed.size() == 1u);
+    REQUIRE(before->confirmed[0].txid == payment_txid);
+    REQUIRE(before->confirmed[0].height == fork_height + 1);
+    REQUIRE(before->confirmed[0].block == a[0].hash());
+    REQUIRE(before->confirmed[0].outputs.size() == 2u);
+    auto const tx_before = wait_for(*own, own->transaction(payment_txid, std::nullopt));
+    REQUIRE(tx_before);
+    REQUIRE(tx_before->confirmed);
+    REQUIRE(tx_before->confirmed->height == fork_height + 1);
+    REQUIRE(tx_before->confirmed->block == a[0].hash());
+    auto const unwatched_before = wait_for(*unwatched, unwatched->transaction(payment_txid, std::nullopt));
+    REQUIRE(unwatched_before);
+    REQUIRE(unwatched_before->confirmed);
+    REQUIRE(unwatched_before->confirmed->height == fork_height + 1);
+    REQUIRE(unwatched_before->confirmed->block == a[0].hash());
+
+    // Heavier branch from the fork carrying the same payment at a different height.
+    std::vector<chain::block> b;
+    b.push_back(test::mine_block(trunk.back().hash(), fork_height + 1, base_time + (fork_height + 1) * test::block_spacing, 2, {}, 0));
+    b.push_back(test::mine_block(b.back().hash(), fork_height + 2, base_time + (fork_height + 2) * test::block_spacing, 2, {payment}, fee));
+    b.push_back(test::mine_block(b.back().hash(), fork_height + 3, base_time + (fork_height + 3) * test::block_spacing, 2, {}, 0));
+    auto const added = fixture.organizer().add_headers(test::headers_of(b));
+    REQUIRE(added.reorg_candidate);
+    {
+        ::asio::io_context io;
+        auto switched = ::asio::co_spawn(io,
+            node::sync::execute_reorg(node_chain, fixture.organizer(), node_chain.headers().find(b.back().hash()),
+                fork_height, [] { return false; }, test::real_persister(node_chain)), ::asio::use_future);
+        io.run();
+        auto const outcome = switched.get();
+        REQUIRE_FALSE(outcome.fatal);
+        REQUIRE(outcome.result.ok);
+    }
+    test::connect_bodies(fixture, b, fork_height + 1);
+    REQUIRE(node_chain.chain_view()->tip_hash == b.back().hash());
+
+    auto seen = wait_for(*own, own->changed(0, 0s));
+    auto const deadline = std::chrono::steady_clock::now() + 30s;
+    while (own->current().tip != fork_height + 3 && std::chrono::steady_clock::now() < deadline) {
+        seen = wait_for(*own, own->changed(seen, 5s));
+    }
+    REQUIRE(own->current().tip == fork_height + 3);
+
+    auto const after = wait_for(*own, own->history(receiver));
+    REQUIRE(after);
+    REQUIRE(after->synced == fork_height + 3);
+    REQUIRE(after->unconfirmed.empty());
+    REQUIRE(after->confirmed.size() == 1u);
+    REQUIRE(after->confirmed[0].txid == payment_txid);
+    REQUIRE(after->confirmed[0].height == fork_height + 2);
+    REQUIRE(after->confirmed[0].block == b[1].hash());
+    REQUIRE(after->confirmed[0].block != a[0].hash());
+    REQUIRE(after->confirmed[0].outputs.size() == 2u);
+    REQUIRE(after->confirmed[0].outputs[0].vout == 0u);
+    REQUIRE(after->confirmed[0].outputs[0].value == first_amount);
+    REQUIRE(after->confirmed[0].outputs[1].vout == 1u);
+    REQUIRE(after->confirmed[0].outputs[1].value == second_amount);
+
+    auto const coins = wait_for(*own, own->unspent(receiver, wallet::token_filter::include));
+    REQUIRE(coins);
+    REQUIRE(coins->size() == 2u);
+    REQUIRE((*coins)[0].outpoint == chain::point(payment_txid, 0));
+    REQUIRE((*coins)[0].value == first_amount);
+    REQUIRE((*coins)[0].height == fork_height + 2);
+    REQUIRE((*coins)[1].outpoint == chain::point(payment_txid, 1));
+    REQUIRE((*coins)[1].value == second_amount);
+    REQUIRE((*coins)[1].height == fork_height + 2);
+
+    auto const balance = wait_for(*own, own->get_balance(receiver, wallet::token_filter::include));
+    REQUIRE(balance);
+    REQUIRE(balance->confirmed == first_amount + second_amount);
+    REQUIRE(balance->unconfirmed == 0);
+
+    auto const tx_after = wait_for(*own, own->transaction(payment_txid, std::nullopt));
+    REQUIRE(tx_after);
+    REQUIRE(tx_after->confirmed);
+    REQUIRE(tx_after->confirmed->height == fork_height + 2);
+    REQUIRE(tx_after->confirmed->block == b[1].hash());
+
+    auto const proof = wait_for(*own, own->merkle(payment_txid, std::nullopt));
+    REQUIRE(proof);
+    REQUIRE(proof->confirmed.height == fork_height + 2);
+    REQUIRE(proof->confirmed.block == b[1].hash());
+    REQUIRE(chain::block::merkle_branch_root(payment_txid, proof->confirmed.position, proof->branch) ==
+        b[1].header().merkle());
+
+    // With no watched targets, unwind() never runs; transaction() must still
+    // replace the stale cached block so the next lookup does not rescan.
+    auto const unwatched_after = wait_for(*unwatched, unwatched->transaction(payment_txid, std::nullopt));
+    REQUIRE(unwatched_after);
+    REQUIRE(unwatched_after->confirmed);
+    REQUIRE(unwatched_after->confirmed->height == fork_height + 2);
+    REQUIRE(unwatched_after->confirmed->block == b[1].hash());
+    REQUIRE( ! wait_for(*unwatched, unwatched->watch({}, 0)));
+    auto const reads = unwatched->current().blocks_downloaded;
+    auto const unwatched_cached = wait_for(*unwatched, unwatched->transaction(payment_txid, std::nullopt));
+    REQUIRE(unwatched_cached);
+    REQUIRE(unwatched_cached->confirmed);
+    REQUIRE(unwatched_cached->confirmed->height == fork_height + 2);
+    REQUIRE(unwatched_cached->confirmed->block == b[1].hash());
+    REQUIRE( ! wait_for(*unwatched, unwatched->watch({}, 0)));
+    REQUIRE(unwatched->current().blocks_downloaded == reads);
 
     own->stop();
     REQUIRE(running.wait_for(30s) == std::future_status::ready);
