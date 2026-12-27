@@ -378,7 +378,10 @@ struct chain_impl final : service::impl {
 
     void keep_located(transaction_info const& info) {
         auto const txid = info.tx.hash();
-        if (located.contains(txid)) return;
+        if (auto const found = located.find(txid); found != located.end()) {
+            found->second = info;
+            return;
+        }
         located.emplace(txid, info);
         located_order.push_back(txid);
         while (located_order.size() > located_limit) {
